@@ -68,7 +68,7 @@ needs:
       When a previous test run was killed, the developer can start a new run and have
       stale containers from the dead run removed automatically.
     sources:
-      - {kind: secondary, date: 2026-11-21, locator: "README.md#compared-to-testcontainers"}
+      - {kind: secondary, date: 2026-11-21, locator: "README.md#why-pytest-servex"}
     proofs:
       - "test:tests/test_plugin.py::test_objects_of_a_dead_run_are_removed"
 

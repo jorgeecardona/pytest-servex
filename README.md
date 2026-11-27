@@ -13,7 +13,7 @@
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#quickstart">Quickstart</a> ·
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#any-image">Any image</a> ·
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#configuration">Configuration</a> ·
-  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#compared-to-testcontainers">Compared to testcontainers</a> ·
+  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#why-pytest-servex">Why pytest-servex</a> ·
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
@@ -30,7 +30,7 @@ the whole run and each worker gets its own database on it. With pytest-xdist eac
 its own container.
 
 It is an alternative to
-[testcontainers](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#compared-to-testcontainers).
+[testcontainers](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#why-pytest-servex).
 It talks to the Docker API with the standard library: no docker SDK, no requests. Status: beta.
 
 ## Install
@@ -214,19 +214,56 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 - `SERVEX_HOST`: where tests connect to published ports, when that is not the `DOCKER_HOST`
   address (for example `docker` with a GitLab `docker:dind` service).
 
-## Compared to testcontainers
+## Why pytest-servex
+
+The alternative is [testcontainers-python](https://pypi.org/project/testcontainers/). The
+differences:
 
 - No Ryuk container. Containers carry labels with the run's pid. The next run removes the
   containers of runs that were killed.
 - No Docker client crosses a fork. Fixtures hand workers plain URL strings.
 - A template database and one copy per worker are built in, not left to each `conftest.py`.
 
+Use testcontainers when you need its broader set of built-in services or its Java/Go/Node
+implementations.
+
+## Key features
+
+- `servex_postgres`: one Postgres database per worker, cloned from a template in milliseconds.
+- `servex_postgres_clean`: a fresh copy of the template before each test (faster than
+  TRUNCATE in one measurement of 66 tables).
+- `servex_valkey`: one Valkey or Redis database number per worker, flushed on start and end.
+- `container_fixture`: turns any Docker image into a session-scoped pytest fixture.
+- `running`: starts and stops containers outside pytest with a context manager.
+- `http_ready` and `log_ready`: wait for a service before tests start.
+- Automatic cleanup of containers from killed runs, no Ryuk sidecar.
+- Works with pytest-parallex (one container for the run) and pytest-xdist (one per worker).
+- No Docker SDK: talks to the Docker API with the standard library only.
+
+## Limits
+
+- Podman's Docker-compatible socket is meant to work but is not tested yet.
+- pytest-xdist: each worker starts its own container, so migrations run once per worker.
+- No TLS. A `tcp://` `DOCKER_HOST` is plain HTTP. Use a unix socket or a trusted network.
+- `DOCKER_HOST` with a remote TCP daemon is not tested.
+
 ## Links
 
-- Source: https://gitlab.com/cardona-oss/pytest-servex
-- Issues: https://gitlab.com/cardona-oss/pytest-servex/-/issues
-- Changelog: https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CHANGELOG.md
+- Repository: <https://gitlab.com/cardona-oss/pytest-servex>
+- PyPI: <https://pypi.org/project/pytest-servex/>
+- Changelog: [CHANGELOG.md](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CHANGELOG.md)
+
+## Contributing
+
+```bash
+uv sync
+make install-hooks
+```
+
+Then `make check` runs lint, format-check, typecheck and tests. The developer setup and
+release process are in
+[CONTRIBUTING.md](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT © 2026 Jorge Cardona.
+MIT © Jorge Cardona. See [LICENSE](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/LICENSE).
