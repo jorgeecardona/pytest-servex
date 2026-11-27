@@ -1,5 +1,6 @@
 site_name: pytest-servex
 site_description: pytest plugin that starts the Docker containers your tests need, with one database per worker
+site_url: https://cardona-oss.gitlab.io/pytest-servex/
 repo_url: https://gitlab.com/cardona-oss/pytest-servex
 repo_name: cardona-oss/pytest-servex
 copyright: MIT &copy; Jorge Cardona

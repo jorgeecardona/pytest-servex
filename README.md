@@ -5,15 +5,14 @@
 <p align="center">
   <a href="https://pypi.org/project/pytest-servex/"><img alt="PyPI" src="https://img.shields.io/pypi/v/pytest-servex?style=flat-square"></a>
   <a href="https://pypi.org/project/pytest-servex/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/pytest-servex?style=flat-square"></a>
+  <a href="https://cardona-oss.gitlab.io/pytest-servex/"><img alt="Docs" src="https://img.shields.io/badge/docs-cardona--oss.gitlab.io%2Fpytest--servex-blue?style=flat-square"></a>
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/pipelines"><img alt="Pipeline" src="https://img.shields.io/gitlab/pipeline-status/cardona-oss%2Fpytest-servex?branch=main&style=flat-square"></a>
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#quickstart">Quickstart</a> ·
-  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#any-image">Any image</a> ·
-  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#configuration">Configuration</a> ·
-  <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#why-pytest-servex">Why pytest-servex</a> ·
+  <a href="https://cardona-oss.gitlab.io/pytest-servex/">Docs</a> ·
+  <a href="https://cardona-oss.gitlab.io/pytest-servex/api/">API reference</a> ·
   <a href="https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
@@ -249,6 +248,8 @@ implementations.
 
 ## Links
 
+- Documentation: <https://cardona-oss.gitlab.io/pytest-servex/>
+- [API reference](https://cardona-oss.gitlab.io/pytest-servex/api/)
 - Repository: <https://gitlab.com/cardona-oss/pytest-servex>
 - PyPI: <https://pypi.org/project/pytest-servex/>
 - Changelog: [CHANGELOG.md](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/CHANGELOG.md)
