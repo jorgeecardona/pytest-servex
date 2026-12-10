@@ -187,3 +187,22 @@ def test_postgres_image_without_a_version_in_the_tag(
     monkeypatch.setenv("SERVEX_POSTGRES_IMAGE", "postgres:latest")
     pytester.makepyfile(test_inner=INNER_VERSION)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)
+
+
+INNER_LOCKS = """
+import psycopg
+
+
+def test_setting_reaches_the_server(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        found = conn.execute("SHOW max_locks_per_transaction").fetchone()
+    assert found == ("256",)
+"""
+
+
+def test_server_args_reach_the_server(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SERVEX_POSTGRES_ARGS", "-c max_locks_per_transaction=256")
+    pytester.makepyfile(test_inner=INNER_LOCKS)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#17)

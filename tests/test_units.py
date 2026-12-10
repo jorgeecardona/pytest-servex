@@ -414,3 +414,31 @@ def test_start_volume_creates_a_name_that_is_free(monkeypatch: pytest.MonkeyPatc
     fake = use_fake_engine(monkeypatch, handler)
     assert lifecycle.start(Volume("free")).spec == Volume("free")
     assert fake.calls == [("GET", "/volumes/free"), ("POST", "/volumes/create")]
+
+
+def test_server_args_are_added_after_the_defaults() -> None:
+    service = postgres.with_server_args(postgres.POSTGRES, "-c max_locks_per_transaction=256")
+    assert service.command == (*postgres.POSTGRES.command, "-c", "max_locks_per_transaction=256")
+    assert service.image == postgres.POSTGRES.image  # (#17)
+
+
+def test_server_args_split_like_a_shell_line() -> None:
+    service = postgres.with_server_args(
+        postgres.POSTGRES, "-c 'application_name=a b' -c work_mem=8MB"
+    )
+    assert service.command[len(postgres.POSTGRES.command) :] == (
+        "-c",
+        "application_name=a b",
+        "-c",
+        "work_mem=8MB",
+    )
+
+
+@pytest.mark.parametrize("args", ["", "   "])
+def test_blank_server_args_change_nothing(args: str) -> None:
+    assert postgres.with_server_args(postgres.POSTGRES, args) == postgres.POSTGRES
+
+
+def test_server_args_with_an_open_quote_raise_servex_error() -> None:
+    with pytest.raises(errors.ServexError, match="SERVEX_POSTGRES_ARGS"):
+        postgres.with_server_args(postgres.POSTGRES, "-c 'work_mem=8MB")

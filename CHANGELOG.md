@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SERVEX_POSTGRES_ARGS` adds Postgres server flags after the default ones, for example
+  `-c max_locks_per_transaction=256` (#17).
 - `Network.unique("app")` and `Volume.unique("data")` give a name with a random suffix, so
   pytest-xdist workers and concurrent runs do not collide. The README example uses it (#9).
 

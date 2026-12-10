@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -232,6 +233,23 @@ def major_from_tag(image: str) -> int | None:
         return None
     found = _PG_IN_TAG.search(tag) or _LEADING_NUMBER.match(tag)
     return int(found.group(1)) if found else None
+
+
+def with_server_args(service: Container, args: str) -> Container:
+    """Return ``service`` with the server flags in ``args`` added after its own.
+
+    ``args`` is split like a shell line, so ``-c max_locks_per_transaction=256`` works. Postgres
+    uses the last value of a setting, so a flag here replaces a default of ``POSTGRES`` such as
+    ``fsync=off``. An empty or blank ``args`` changes nothing (#17).
+
+    Raises:
+        ServexError: ``args`` has an unclosed quote.
+    """
+    try:
+        extra = tuple(shlex.split(args))
+    except ValueError as error:
+        raise ServexError(f"SERVEX_POSTGRES_ARGS is not valid: {error}") from error
+    return replace(service, command=(*service.command, *extra))
 
 
 def postgres_image(image: str, env: Iterable[str] = ()) -> Container:

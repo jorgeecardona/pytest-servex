@@ -26,6 +26,7 @@ from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
 
 ENV_URL = "SERVEX_POSTGRES_URL"
 ENV_IMAGE = "SERVEX_POSTGRES_IMAGE"
+ENV_ARGS = "SERVEX_POSTGRES_ARGS"
 ENV_VALKEY_URL = "SERVEX_VALKEY_URL"
 ENV_VALKEY_IMAGE = "SERVEX_VALKEY_IMAGE"
 TEMPLATE_NAME = "servex_template"
@@ -57,7 +58,8 @@ def servex_postgres_server() -> Iterator[PostgresServer]:
     create databases from. Otherwise a container is started from ``SERVEX_POSTGRES_IMAGE``
     (default ``postgres:17-alpine``) and removed at the end of the run. The tmpfs path of
     the data directory follows the image's ``PG_MAJOR``, so ``postgres:latest`` and
-    ``pgvector/pgvector:pg18`` work (#8).
+    ``pgvector/pgvector:pg18`` work (#8). ``SERVEX_POSTGRES_ARGS`` adds server flags after the
+    default ones, for example ``-c max_locks_per_transaction=256`` (#17).
 
     Raises:
         ServexError: psycopg cannot be imported. Raised before a container starts (#12).
@@ -69,6 +71,8 @@ def servex_postgres_server() -> Iterator[PostgresServer]:
     service = postgres.POSTGRES
     if image := os.environ.get(ENV_IMAGE):
         service = postgres.postgres_image(image, image_env(image))
+    if args := os.environ.get(ENV_ARGS):
+        service = postgres.with_server_args(service, args)
     remove_stale()
     with running(service) as started:
         yield PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))
