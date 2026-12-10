@@ -110,14 +110,10 @@ def servex_postgres(
     """This worker's own database, a copy of the template. Dropped when the worker ends."""
     name = postgres.worker_database_name(WORKER_PREFIX, worker_id)
     database = postgres.clone(servex_postgres_server, servex_postgres_template, name)
-    _fresh.add(name)
     try:
         yield database
     finally:
         postgres.drop(servex_postgres_server, name)
-
-
-_fresh: set[str] = set()  # worker databases not used by any test yet; per process, so per worker
 
 
 @pytest.fixture
@@ -130,17 +126,15 @@ def servex_postgres_clean(
 
     Use it instead of ``servex_postgres`` when tests must not see each other's rows. The
     reset drops the database and clones the template again, so seed data from
-    ``servex_postgres_prepare`` comes back too. It closes every open connection to the
-    database: create engines and pools inside the test, or use SQLAlchemy's
-    ``pool_pre_ping=True``.
+    ``servex_postgres_prepare`` comes back too. It runs before every test, the first one
+    included: an earlier ``servex_postgres`` test may have written to the database (#5).
+    It closes every open connection to the database: create engines and pools inside the
+    test, or use SQLAlchemy's ``pool_pre_ping=True``.
 
     One measurement (``postgres:17-alpine``, a loaded machine, 2026-11-16): 175 ms per
     reset against 369 ms for one ``TRUNCATE`` of the same 66 tables. See
     ``docs/issues/16-11-2026-reset-a-worker-database-between-tests.md``.
     """
-    if servex_postgres.name in _fresh:
-        _fresh.discard(servex_postgres.name)  # the first test gets the new clone as is
-        return servex_postgres
     return postgres.clone(servex_postgres_server, servex_postgres_template, servex_postgres.name)
 
 

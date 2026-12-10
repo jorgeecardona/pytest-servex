@@ -151,3 +151,24 @@ def test_sees_only_the_seed(servex_postgres_clean, n):
 def test_clean_fixture_resets_between_tests(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_inner=INNER_CLEAN)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=3)
+
+
+INNER_DIRTY_THEN_CLEAN = """
+import psycopg
+
+
+def test_dirty(servex_postgres):
+    with psycopg.connect(servex_postgres.url, autocommit=True) as conn:
+        conn.execute("CREATE TABLE t (x int)")
+
+
+def test_clean(servex_postgres_clean):
+    with psycopg.connect(servex_postgres_clean.url, autocommit=True) as conn:
+        found = conn.execute("SELECT count(*) FROM pg_tables WHERE tablename = 't'").fetchone()
+    assert found == (0,)
+"""
+
+
+def test_clean_fixture_resets_after_a_servex_postgres_test(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_inner=INNER_DIRTY_THEN_CLEAN)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=2)  # (#5)

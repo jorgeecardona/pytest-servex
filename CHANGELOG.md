@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `servex_postgres_clean` now resets the database before every test. The first clean test after a
+  `servex_postgres` test used to see that test's tables and rows (#5).
+
 ## [0.4.3] - 2026-12-10
 
 ### Added
