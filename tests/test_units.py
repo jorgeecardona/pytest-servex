@@ -1,5 +1,8 @@
 """Tests for the pure functions: no Docker, no Postgres."""
 
+import os
+from pathlib import Path
+
 import pytest
 
 from pytest_servex import errors, lifecycle, postgres, valkey
@@ -34,11 +37,73 @@ def test_ssh_docker_host_is_refused() -> None:
         DockerHost.from_env("ssh://me@box")
 
 
-def test_stale_only_when_same_host_and_dead() -> None:
-    labels = {lifecycle.LABEL_HOST: "here"}
-    assert lifecycle.is_stale(labels, "here", pid_alive=False)
-    assert not lifecycle.is_stale(labels, "here", pid_alive=True)
-    assert not lifecycle.is_stale(labels, "elsewhere", pid_alive=False)
+def test_stale_only_when_same_host_same_pid_namespace_and_dead() -> None:
+    labels = {lifecycle.LABEL_HOST: "here", lifecycle.LABEL_PIDNS: "pid:[1]"}
+    assert lifecycle.is_stale(labels, "here", "pid:[1]", pid_alive=False)
+    assert not lifecycle.is_stale(labels, "here", "pid:[1]", pid_alive=True)
+    assert not lifecycle.is_stale(labels, "elsewhere", "pid:[1]", pid_alive=False)
+    assert not lifecycle.is_stale(labels, "here", "pid:[2]", pid_alive=False)  # (#11)
+    unlabelled = {lifecycle.LABEL_HOST: "here"}  # made by 0.4.5 or older
+    assert not lifecycle.is_stale(unlabelled, "here", "pid:[1]", pid_alive=False)
+    assert lifecycle.is_stale(unlabelled, "here", "", pid_alive=False)  # no /proc: as before
+
+
+def test_run_labels_name_the_pid_namespace() -> None:
+    labels = lifecycle.run_labels()
+    assert labels[lifecycle.LABEL_PIDNS] == str(Path("/proc/self/ns/pid").readlink())
+    assert labels[lifecycle.LABEL_PID] == str(os.getpid())
+
+
+DEAD_PID = "999999999"  # above pid_max: never a live process
+
+
+def _listing(container_labels: dict[str, str]) -> dict[str, object]:
+    """Docker's answers to the three list requests of ``remove_stale``: one container."""
+    return {
+        "/containers/json": [{"Id": "c1", "Labels": container_labels}],
+        "/networks": [],
+        "/volumes": {"Volumes": None},
+    }
+
+
+def test_remove_stale_keeps_a_live_container_of_another_pid_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another session on this Docker has our hostname and its own pid namespace
+    # (a container with --network host). Its pid means nothing here, so it looks dead.
+    theirs = {
+        **lifecycle.run_labels(),
+        lifecycle.LABEL_PID: DEAD_PID,
+        lifecycle.LABEL_PIDNS: "pid:[1]",
+    }
+    listing = _listing(theirs)
+    fake = use_fake_engine(monkeypatch, lambda _method, path: listing[path])
+    assert lifecycle.remove_stale() == 0
+    assert [call for call in fake.calls if call[0] == "DELETE"] == []
+
+
+def test_remove_stale_removes_a_dead_run_of_this_pid_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = _listing({**lifecycle.run_labels(), lifecycle.LABEL_PID: DEAD_PID})
+    fake = use_fake_engine(monkeypatch, lambda _method, path: listing.get(path))
+    assert lifecycle.remove_stale() == 1
+    assert ("DELETE", "/containers/c1") in fake.calls
+
+
+def test_remove_stale_passes_when_another_session_removes_the_same_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = _listing({**lifecycle.run_labels(), lifecycle.LABEL_PID: DEAD_PID})
+
+    def handler(method: str, path: str) -> object:
+        if method == "DELETE":  # the answer to the second of two DELETE requests
+            raise errors.Conflict(409, "removal of container c1 is already in progress")
+        return listing[path]
+
+    fake = use_fake_engine(monkeypatch, handler)
+    assert lifecycle.remove_stale() == 0  # the other session removed it, not this one
+    assert ("DELETE", "/containers/c1") in fake.calls
 
 
 def test_demux_logs_strips_frame_headers() -> None:

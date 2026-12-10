@@ -2,7 +2,8 @@
 
 Starting a container costs three API requests on one connection (create, start,
 inspect), plus a streamed pull the first time an image is missing. Every object carries
-labels with the run's pid and host, so ``remove_stale`` can delete what a killed run left.
+labels with the run's pid, pid namespace and host, so ``remove_stale`` can delete what a
+killed run left.
 """
 
 from __future__ import annotations
@@ -33,22 +34,44 @@ from pytest_servex.spec import (
 LABEL = "pytest-servex"
 LABEL_PID = "pytest-servex.pid"
 LABEL_HOST = "pytest-servex.host"
+LABEL_PIDNS = "pytest-servex.pidns"
 
 type Spec = Network | Volume | Container
 type Running = RunningNetwork | RunningVolume | RunningContainer
 
 
-def run_labels() -> dict[str, str]:
-    """Return the labels that tie an object to this process on this host."""
-    return {LABEL: "1", LABEL_PID: str(os.getpid()), LABEL_HOST: socket.gethostname()}
+def pid_namespace() -> str:
+    """Return this process's pid namespace, for example ``pid:[4026531836]``.
 
-
-def is_stale(labels: dict[str, str], host: str, *, pid_alive: bool) -> bool:
-    """Return True if a labelled object belongs to a run on ``host`` whose pid has died.
-
-    Objects from another host are never stale here: their pid says nothing about this machine.
+    Returns ``""`` where ``/proc/self/ns/pid`` cannot be read (macOS, Windows).
     """
-    return labels.get(LABEL_HOST) == host and not pid_alive
+    try:
+        return str(Path("/proc/self/ns/pid").readlink())
+    except OSError:
+        return ""
+
+
+def run_labels() -> dict[str, str]:
+    """Return the labels that tie an object to this process, in its pid namespace, on this host."""
+    return {
+        LABEL: "1",
+        LABEL_PID: str(os.getpid()),
+        LABEL_HOST: socket.gethostname(),
+        LABEL_PIDNS: pid_namespace(),
+    }
+
+
+def is_stale(labels: dict[str, str], host: str, namespace: str, *, pid_alive: bool) -> bool:
+    """Return True if a labelled object belongs to a run that died in this pid namespace.
+
+    The object must carry this ``host`` and this pid ``namespace``. A pid says nothing
+    about a process on another host or in another pid namespace, so those objects are
+    never stale here. Two containers with the same host name on one Docker socket are
+    such a case (#11). An object with no namespace label counts only when ``namespace``
+    is ``""``.
+    """
+    same_place = labels.get(LABEL_HOST) == host and labels.get(LABEL_PIDNS, "") == namespace
+    return same_place and not pid_alive
 
 
 def container_create_body(
@@ -357,10 +380,24 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _stale(labels: dict[str, str] | None, host: str) -> bool:
+def _stale(labels: dict[str, str] | None, host: str, namespace: str) -> bool:
     labels = labels or {}
     pid = labels.get(LABEL_PID, "")
-    return is_stale(labels, host, pid_alive=pid.isdigit() and _pid_alive(int(pid)))
+    return is_stale(labels, host, namespace, pid_alive=pid.isdigit() and _pid_alive(int(pid)))
+
+
+def _remove_stale(engine: Engine, path: str, query: dict[str, str] | None = None) -> int:
+    """Delete one stale object. Return 1 if this call removed it, else 0.
+
+    ``Conflict`` is not an error here: another session is removing the same object
+    (pytest-xdist workers all call ``remove_stale`` at start), or the object is still
+    in use by a container that is being removed. A later run removes what is left (#11).
+    """
+    try:
+        engine.call("DELETE", path, query=query)
+    except (NotFound, Conflict):
+        return 0
+    return 1
 
 
 def remove_stale() -> int:
@@ -368,9 +405,14 @@ def remove_stale() -> int:
 
     A normal run removes its own objects. A run killed with SIGKILL cannot, so the next
     run does it here. This replaces the Ryuk container testcontainers runs alongside each
-    session. Returns how many objects were removed.
+    session. Returns how many objects this call removed.
+
+    Only objects labelled with this host name and this pid namespace are checked, so a
+    live run in another container is never touched. Several sessions can call this at
+    once: an object that another session is removing is skipped (#11).
     """
     host = socket.gethostname()
+    namespace = pid_namespace()
     filters = {"filters": f'{{"label": ["{LABEL}"]}}'}
     removed = 0
     with Engine() as engine:
@@ -378,19 +420,19 @@ def remove_stale() -> int:
             "GET", "/containers/json", query={"all": "1", **filters}
         )
         for item in containers:
-            if _stale(item.get("Labels"), host):
-                _remove_container(engine, item["Id"])
-                removed += 1
+            if _stale(item.get("Labels"), host, namespace):
+                # v=1 also removes anonymous volumes, as in _remove_container.
+                removed += _remove_stale(
+                    engine, f"/containers/{item['Id']}", {"force": "1", "v": "1"}
+                )
         networks: list[dict[str, Any]] = engine.call("GET", "/networks", query=filters)
         for item in networks:
-            if _stale(item.get("Labels"), host):
-                _delete(engine, f"/networks/{item['Id']}")
-                removed += 1
+            if _stale(item.get("Labels"), host, namespace):
+                removed += _remove_stale(engine, f"/networks/{item['Id']}")
         volumes: list[dict[str, Any]] = (
             engine.call("GET", "/volumes", query=filters)["Volumes"] or []
         )
         for item in volumes:
-            if _stale(item.get("Labels"), host):
-                _delete(engine, f"/volumes/{item['Name']}")
-                removed += 1
+            if _stale(item.get("Labels"), host, namespace):
+                removed += _remove_stale(engine, f"/volumes/{item['Name']}")
     return removed

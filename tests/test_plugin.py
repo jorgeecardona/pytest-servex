@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import socket
 from typing import Any
 
 import pytest
@@ -100,11 +99,8 @@ def test_parallex_fork_shares_container_and_template(
 
 
 def test_objects_of_a_dead_run_are_removed() -> None:
-    dead = {
-        lifecycle.LABEL: "1",
-        lifecycle.LABEL_PID: "999999999",  # above pid_max: never a live process
-        lifecycle.LABEL_HOST: socket.gethostname(),
-    }
+    # 999999999 is above pid_max: never a live process.
+    dead = {**lifecycle.run_labels(), lifecycle.LABEL_PID: "999999999"}
     with Engine() as engine:
         engine.call("POST", "/volumes/create", body={"Name": "servex_dead_v", "Labels": dead})
         net = engine.call(

@@ -13,9 +13,10 @@ from dataclasses import dataclass, replace
 
 from musil import Action, Model, check
 
-from pytest_servex.lifecycle import LABEL_HOST, is_stale
+from pytest_servex.lifecycle import LABEL_HOST, LABEL_PIDNS, is_stale
 
 HOST = "host"
+NAMESPACE = "pid:[1]"  # both runs share one pid namespace
 START = ("net", "vol", "ctr")  # dependency order
 STOP = ("ctr", "vol", "net")  # reverse order
 CLEANUP = ("ctr", "net", "vol")  # remove_stale's order: containers first
@@ -69,7 +70,8 @@ def _actions(i: int, cleanup_order: tuple[str, ...]) -> list[Action[World]]:
 
     def cleanup(w: World) -> World:
         o = w.runs[other]
-        stale = is_stale({LABEL_HOST: HOST}, HOST, pid_alive=o.alive)
+        labels = {LABEL_HOST: HOST, LABEL_PIDNS: NAMESPACE}
+        stale = is_stale(labels, HOST, NAMESPACE, pid_alive=o.alive)
         w = _set(w, i, replace(me(w), cleaned=True))
         if not stale or not o.objects:
             return w

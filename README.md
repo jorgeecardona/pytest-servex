@@ -304,8 +304,8 @@ This repository runs both modes in its own pipeline: the jobs `dind-tls` and `di
 The alternative is [testcontainers-python](https://pypi.org/project/testcontainers/). The
 differences:
 
-- No Ryuk container. Containers carry labels with the run's pid. The next run removes the
-  containers of runs that were killed.
+- No Ryuk container. Containers carry labels with the run's pid, pid namespace and host name.
+  The next run in the same pid namespace removes the containers of runs that were killed.
 - No Docker client crosses a fork. Fixtures hand workers plain URL strings.
 - A template database and one copy per worker are built in, not left to each `conftest.py`.
 

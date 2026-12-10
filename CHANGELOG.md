@@ -16,12 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `start(Volume(name))` raises `Conflict` when the volume exists. It used to take the volume
   over, and `stop` then deleted it (#9).
-
 - `servex_postgres_clean` now resets the database before every test. The first clean test after a
   `servex_postgres` test used to see that test's tables and rows (#5).
 - `SERVEX_POSTGRES_IMAGE` works with Postgres 18 images whose tag does not start with `18`:
   `postgres:latest`, `postgres:alpine`, `pgvector/pgvector:pg18`, a digest. The container used
   to exit at start (#8).
+- The cleanup of killed runs no longer removes the containers of a live run in another
+  container with the same host name (for example two CI containers with `--network host` on one
+  Docker socket). Objects now carry a pid namespace label. Objects left by a killed run of 0.4.6
+  or older have no such label and are not removed: delete them with
+  `docker rm -f $(docker ps -aq --filter label=pytest-servex)` (#11).
+- Two sessions that clean up the same killed run at once (pytest-xdist workers) no longer fail
+  with `Conflict` (#11).
 
 ## [0.4.3] - 2026-12-10
 
