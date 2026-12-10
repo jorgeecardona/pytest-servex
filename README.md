@@ -197,7 +197,8 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 | `ImageNotFound` | `LookupError` | The image is missing and `pull="never"`, or the pull failed. |
 | `NotFound` | `LookupError` | Docker has no such object (HTTP 404). |
 | `Conflict` | | A name is taken, or a network or volume is still in use (HTTP 409). |
-| `DockerUnavailable` | `ConnectionError` | The Docker socket is missing or refuses connections. |
+| `DockerUnavailable` | `ConnectionError` | The Docker socket is missing or refuses connections, or the TLS handshake failed. |
+| `TLSConfigError` | `ValueError` | TLS is asked for and `ca.pem`, `cert.pem` or `key.pem` is missing or unreadable. |
 
 ## Configuration
 
@@ -210,8 +211,87 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 - `SERVEX_VALKEY_IMAGE`: the image to start. Default `valkey/valkey:8-alpine`.
 - `DOCKER_HOST`: the Docker API, `unix://` or `tcp://`. Podman's Docker-compatible socket is
   meant to work but is not tested yet.
-- `SERVEX_HOST`: where tests connect to published ports, when that is not the `DOCKER_HOST`
-  address (for example `docker` with a GitLab `docker:dind` service).
+- `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_TLS`: TLS for a `tcp://` host. See
+  [TLS](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#tls).
+- `SERVEX_HOST`: where tests connect to published ports. Default: `127.0.0.1` for a unix socket,
+  the host name of `DOCKER_HOST` for `tcp://`. Set it only when the ports are on another address.
+
+### TLS
+
+Set `DOCKER_TLS_VERIFY=1` and `DOCKER_CERT_PATH` to use a daemon that requires TLS:
+
+```bash
+export DOCKER_HOST=tcp://docker:2376
+export DOCKER_TLS_VERIFY=1
+export DOCKER_CERT_PATH=/certs/client
+```
+
+The variables mean what they mean to the `docker` command:
+
+| Variable | Effect |
+|---|---|
+| `DOCKER_TLS_VERIFY` | Any non-empty value (`0` and `false` too) turns TLS on. The daemon's certificate must be signed by `ca.pem` and must name the host in `DOCKER_HOST`. |
+| `DOCKER_CERT_PATH` | The directory with `ca.pem`, `cert.pem` (client certificate) and `key.pem` (its key). Default: `DOCKER_CONFIG`, then `~/.docker`. Alone it does not turn TLS on. |
+| `DOCKER_TLS` | Non-empty, with `DOCKER_TLS_VERIFY` empty: TLS with the client certificate, but the daemon's certificate is not checked. Use it only on a network you trust. |
+
+- No TLS variable means plain HTTP, also on port 2376. The port never turns TLS on.
+- A missing file raises `TLSConfigError`, which names the variable and the file. pytest-servex
+  never falls back to plain HTTP.
+- A unix socket ignores the three variables.
+- The minimum is TLS 1.2. Only `ca.pem` is trusted, not the system certificates.
+- `cert.pem` and `key.pem` are required. The `docker` command connects without them when both
+  are absent; pytest-servex raises `TLSConfigError`.
+
+### Docker in Docker on GitLab CI
+
+The `docker:dind` service has two modes. Both work. In both, the API and the published ports are
+on the service host `docker`, so `SERVEX_HOST` is not needed.
+
+With TLS, the service's default. The service writes the client files to `/certs/client`. The
+runner must share that directory with the job (`volumes = ["/certs/client", "/cache"]` in its
+`config.toml`; GitLab.com hosted runners have it):
+
+```yaml
+test:
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  services:
+    - name: docker:dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_CERT_PATH: "/certs/client"
+    DOCKER_TLS_VERIFY: "1"
+  script:
+    - uv sync --frozen
+    - uv run pytest
+```
+
+Without TLS. An empty `DOCKER_TLS_CERTDIR` makes the service listen on plain `tcp://docker:2375`
+and write no certificates:
+
+```yaml
+test:
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  services:
+    - name: docker:dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - uv sync --frozen
+    - uv run pytest
+```
+
+Both need a runner that allows privileged services. A job image that is not `docker` does not set
+`DOCKER_HOST`, `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` for you: set them as above.
+
+A bind mount (`Bind`) names a path on the daemon's machine. With `docker:dind` that is the service
+container, not the job, so files of the job are not visible through a `Bind`.
+
+This repository runs both modes in its own pipeline: the jobs `dind-tls` and `dind-plain` in
+[.gitlab-ci.yml](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/.gitlab-ci.yml).
 
 ## Why pytest-servex
 
@@ -243,8 +323,11 @@ implementations.
 
 - Podman's Docker-compatible socket is meant to work but is not tested yet.
 - pytest-xdist: each worker starts its own container, so migrations run once per worker.
-- No TLS. A `tcp://` `DOCKER_HOST` is plain HTTP. Use a unix socket or a trusted network.
-- `DOCKER_HOST` with a remote TCP daemon is not tested.
+- A `tcp://` `DOCKER_HOST` is plain HTTP unless `DOCKER_TLS_VERIFY` or `DOCKER_TLS` is set. See
+  [TLS](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#tls). Without them, use a unix socket or a trusted network.
+- TLS needs a client certificate (`cert.pem`, `key.pem`). A key with a passphrase is not
+  supported.
+- `ssh://` hosts and Docker contexts are not supported: only `DOCKER_HOST`.
 
 ## Links
 

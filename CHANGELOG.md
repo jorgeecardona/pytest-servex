@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-10
+
+### Added
+
+- A `tcp://` `DOCKER_HOST` can use TLS with a client certificate. Set `DOCKER_TLS_VERIFY=1` and
+  `DOCKER_CERT_PATH`, as for the `docker` command. A GitLab CI job with the `docker:dind`
+  service in its default TLS mode now works. The README has a CI example for the TLS mode and
+  for the mode without TLS (#4).
+
 ## [0.4.2] - 2026-11-21
 
 ### Changed

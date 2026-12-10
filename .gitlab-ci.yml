@@ -85,3 +85,38 @@ pages:
   artifacts:
     paths:
       - public
+
+# A real Docker daemon over tcp://, in the two modes of the `docker:dind` service (#4).
+# The tests reach the API and the published ports on the service host `docker`.
+# tests/test_dind.py does not skip when the daemon is unreachable, so a broken service is red.
+# No allow_failure and no retry: a red job stays red.
+.dind:
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  needs: []
+  interruptible: true
+  services:
+    - name: docker:dind
+      alias: docker
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - uv sync --frozen
+    - uv run pytest tests/test_dind.py tests/test_plugin.py tests/test_valkey.py -q -rs
+
+# The service's default mode: mutual TLS on 2376. The service writes the client files to
+# /certs/client, a volume the runner shares with the job.
+dind-tls:
+  extends: .dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_CERT_PATH: "/certs/client"
+    DOCKER_TLS_VERIFY: "1"
+
+# TLS off: plain HTTP on 2375, no certificates.
+dind-plain:
+  extends: .dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""

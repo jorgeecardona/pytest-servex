@@ -42,6 +42,9 @@ Jorge, 2026-11-16: the Zen of Python is the guide.
 ## Gotchas
 
 - Most tests need a Docker daemon. They skip themselves without one (`tests/docker_available.py`).
+- `tests/test_dind.py` runs only with a `tcp://` `DOCKER_HOST`: the CI jobs `dind-tls` and
+  `dind-plain` (a `docker:dind` service). `tests/test_tls.py` needs no Docker: it uses a local
+  server and certificates made with the `openssl` command.
 - `tests/test_flows.py` model-checks start, stop, crash and cleanup order with musil. Change it
   when the lifecycle order changes.
 - Never keep a Docker client in a fixture value or module global. Under pytest-parallex the

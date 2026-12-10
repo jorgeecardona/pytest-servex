@@ -8,6 +8,7 @@ from pytest_servex.errors import (
     NotFound,
     NotReady,
     ServexError,
+    TLSConfigError,
 )
 from pytest_servex.fixtures import container_fixture
 from pytest_servex.lifecycle import logs, refresh, remove_stale, running, start, stop
@@ -27,7 +28,7 @@ from pytest_servex.spec import (
 )
 from pytest_servex.valkey import REDIS, VALKEY, ValkeyDatabase, ValkeyServer
 
-__version__ = "0.4.2"  # the single source of truth; pyproject reads it via [tool.hatch.version]
+__version__ = "0.4.3"  # the single source of truth; pyproject reads it via [tool.hatch.version]
 
 __all__ = [
     "POSTGRES",
@@ -50,6 +51,7 @@ __all__ = [
     "RunningNetwork",
     "RunningVolume",
     "ServexError",
+    "TLSConfigError",
     "Tmpfs",
     "ValkeyDatabase",
     "ValkeyServer",

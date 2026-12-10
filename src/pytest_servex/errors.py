@@ -2,7 +2,7 @@
 
 ``except ServexError`` catches everything this library raises. ``except TimeoutError``
 catches ``NotReady``; ``except LookupError`` catches ``NotFound``; ``except ConnectionError``
-catches ``DockerUnavailable``.
+catches ``DockerUnavailable``; ``except ValueError`` catches ``TLSConfigError``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,14 @@ class ServexError(Exception):
 
 
 class DockerUnavailable(ServexError, ConnectionError):  # noqa: N818  # reads as a state, like TimeoutError
-    """The Docker API socket is missing or refuses connections (is the daemon running?)."""
+    """The Docker API socket is missing, refuses connections, or the TLS handshake failed."""
+
+
+class TLSConfigError(ServexError, ValueError):
+    """The Docker TLS variables ask for TLS, and a certificate file is missing or unreadable.
+
+    Raised before any request. There is no fallback to plain HTTP.
+    """
 
 
 class DockerError(ServexError):
