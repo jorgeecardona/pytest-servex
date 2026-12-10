@@ -159,11 +159,13 @@ def image_env(image: str) -> tuple[str, ...]:
     path = f"/images/{image}/json"
     with Engine() as engine:
         try:
-            info = engine.call("GET", path)
+            info: dict[str, Any] = engine.call("GET", path)
         except NotFound:
             _pull(engine, image)
             info = engine.call("GET", path)
-    return tuple((info.get("Config") or {}).get("Env") or ())
+    config: dict[str, Any] = info.get("Config") or {}
+    env: list[str] = config.get("Env") or []
+    return tuple(env)
 
 
 def _create_container(engine: Engine, spec: Container) -> str:
@@ -313,11 +315,13 @@ def _create_volume(engine: Engine, spec: Volume) -> None:
         engine.call("GET", f"/volumes/{spec.name}")
         raise taken
     labels = run_labels()
-    created = engine.call("POST", "/volumes/create", body={"Name": spec.name, "Labels": labels})
+    created: dict[str, Any] = engine.call(
+        "POST", "/volumes/create", body={"Name": spec.name, "Labels": labels}
+    )
     # Another process can create the name between the two requests. Docker then returns
     # that process's volume, with that process's pid label.
-    pid = (created.get("Labels") or {}).get(LABEL_PID)
-    if pid is not None and pid != labels[LABEL_PID]:
+    found: dict[str, str] = created.get("Labels") or {}
+    if found.get(LABEL_PID, labels[LABEL_PID]) != labels[LABEL_PID]:
         raise taken
 
 
