@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from pytest_servex._engine import Engine, demux_logs
-from pytest_servex.errors import DockerError, ImageNotFound, NotFound, NotReady
+from pytest_servex.errors import Conflict, DockerError, ImageNotFound, NotFound, NotReady
 from pytest_servex.spec import (
     Bind,
     Container,
@@ -258,7 +258,8 @@ def start(spec: Spec, *, timeout: float = 60.0) -> Running:
         NotReady: The container was not ready within ``timeout`` seconds. It is removed
             before raising, and the error carries its last 40 log lines.
         ImageNotFound: The image is missing and ``pull`` is not ``"missing"``, or the pull failed.
-        Conflict: A network or volume with that name exists already.
+        Conflict: A network or volume with that name exists already. An existing volume
+            is never taken over, so ``stop`` cannot delete a volume you made yourself (#9).
         DockerUnavailable: The Docker API cannot be reached.
     """
     return _start(spec, timeout)
@@ -272,12 +273,29 @@ def _start(spec: Spec, timeout: float) -> Running:
                 created = engine.call("POST", "/networks/create", body=body)
                 return RunningNetwork(id=str(created["Id"]), spec=spec)
             case Volume():
-                engine.call(
-                    "POST", "/volumes/create", body={"Name": spec.name, "Labels": run_labels()}
-                )
+                _create_volume(engine, spec)
                 return RunningVolume(spec=spec)
             case Container():
                 return _start_container(engine, spec, timeout)
+
+
+def _create_volume(engine: Engine, spec: Volume) -> None:
+    """Create the volume, or raise ``Conflict`` if the name is taken (#9).
+
+    Docker's create returns an existing volume with no error, and ``stop`` would then
+    delete a volume this run does not own.
+    """
+    taken = Conflict(409, f"a volume named {spec.name} exists already")
+    with contextlib.suppress(NotFound):
+        engine.call("GET", f"/volumes/{spec.name}")
+        raise taken
+    labels = run_labels()
+    created = engine.call("POST", "/volumes/create", body={"Name": spec.name, "Labels": labels})
+    # Another process can create the name between the two requests. Docker then returns
+    # that process's volume, with that process's pid label.
+    pid = (created.get("Labels") or {}).get(LABEL_PID)
+    if pid is not None and pid != labels[LABEL_PID]:
+        raise taken
 
 
 def stop(running: Running) -> None:

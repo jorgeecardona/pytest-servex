@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Network.unique("app")` and `Volume.unique("data")` give a name with a random suffix, so
+  pytest-xdist workers and concurrent runs do not collide. The README example uses it (#9).
+
 ### Fixed
+
+- `start(Volume(name))` raises `Conflict` when the volume exists. It used to take the volume
+  over, and `stop` then deleted it (#9).
 
 - `servex_postgres_clean` now resets the database before every test. The first clean test after a
   `servex_postgres` test used to see that test's tables and rows (#5).

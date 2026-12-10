@@ -7,10 +7,11 @@ only ids and addresses. Change a spec with ``dataclasses.replace``.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 type Pull = Literal["missing", "always", "never"]
 
@@ -27,18 +28,49 @@ class Endpoint:
     port: int
 
 
+def _unique(name: str) -> str:
+    return f"{name}-{uuid.uuid4().hex[:8]}"
+
+
 @dataclass(frozen=True)
 class Network:
-    """A user-defined bridge network. Containers on it reach each other by alias."""
+    """A user-defined bridge network. Containers on it reach each other by alias.
+
+    ``start`` raises ``Conflict`` when a network with this name exists. A fixed name
+    is taken by the first pytest-xdist worker, or by a second run on the same Docker.
+    Use ``Network.unique`` when more than one process starts the network.
+    """
 
     name: str
+
+    @classmethod
+    def unique(cls, name: str) -> Self:
+        """Return a network named ``name`` plus a random suffix, for example ``app-3f9c2a1b``.
+
+        Each call gives another name, so workers and concurrent runs do not collide (#9).
+        Containers find each other by ``alias``, which is not changed.
+        """
+        return cls(_unique(name))
 
 
 @dataclass(frozen=True)
 class Volume:
-    """A named Docker volume. Data survives the container, not the end of the run."""
+    """A named Docker volume. Data survives the container, not the end of the run.
+
+    ``start`` raises ``Conflict`` when a volume with this name exists: it never takes over
+    a volume it did not create, because ``stop`` deletes the volume (#9). Use
+    ``Volume.unique`` when more than one process starts the volume.
+    """
 
     name: str
+
+    @classmethod
+    def unique(cls, name: str) -> Self:
+        """Return a volume named ``name`` plus a random suffix, for example ``data-3f9c2a1b``.
+
+        Each call gives another name, so workers and concurrent runs do not collide (#9).
+        """
+        return cls(_unique(name))
 
 
 @dataclass(frozen=True)

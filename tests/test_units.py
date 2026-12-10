@@ -279,3 +279,40 @@ def test_bind_mount_body_is_absolute_and_read_only_by_default() -> None:
     assert mounts[0]["Source"].endswith("/certs")
     assert mounts[0]["ReadOnly"] is True
     assert mounts[1] == {"Type": "bind", "Source": "/srv/w", "Target": "/w", "ReadOnly": False}
+
+
+def test_unique_gives_each_call_its_own_name() -> None:
+    first, second = Network.unique("app"), Network.unique("app")
+    assert first.name.startswith("app-")
+    assert first.name != second.name
+    assert Volume.unique("data").name.startswith("data-")
+    assert Volume.unique("data") != Volume.unique("data")  # (#9)
+
+
+def test_start_volume_refuses_a_name_another_run_created_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two workers ask at once: both see no volume, and Docker gives the second create the
+    # first worker's volume back, with the first worker's labels.
+    other = {**lifecycle.run_labels(), lifecycle.LABEL_PID: "1"}
+
+    def handler(method: str, path: str) -> dict[str, object]:
+        if method == "GET":
+            raise errors.NotFound(404, "no such volume")
+        return {"Name": "shared", "Labels": other}
+
+    fake = use_fake_engine(monkeypatch, handler)
+    with pytest.raises(errors.Conflict, match="shared"):
+        lifecycle.start(Volume("shared"))
+    assert ("DELETE", "/volumes/shared") not in fake.calls
+
+
+def test_start_volume_creates_a_name_that_is_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(method: str, path: str) -> dict[str, object]:
+        if method == "GET":
+            raise errors.NotFound(404, "no such volume")
+        return {"Name": "free", "Labels": lifecycle.run_labels()}
+
+    fake = use_fake_engine(monkeypatch, handler)
+    assert lifecycle.start(Volume("free")).spec == Volume("free")
+    assert fake.calls == [("GET", "/volumes/free"), ("POST", "/volumes/create")]

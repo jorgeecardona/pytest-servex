@@ -182,12 +182,17 @@ from dataclasses import replace
 
 from pytest_servex import POSTGRES, Network, running
 
-net = Network("app")
+net = Network.unique("app")  # app-3f9c2a1b: a new name on every call
 pg = replace(POSTGRES, networks=(net,), alias="db")
 
 with running(net), running(pg) as started:
     print(started.endpoint(5432))  # Endpoint(host='127.0.0.1', port=32771)
 ```
+
+`start` raises `Conflict` when a network or volume with that name exists, and never takes over a
+volume it did not create. A fixed name such as `Network("app")` therefore works in one process
+only: the second pytest-xdist worker gets `Conflict`. `Network.unique("app")` and
+`Volume.unique("data")` add a random suffix. Other containers still find `pg` by its alias `db`.
 
 Errors subclass the built-in they resemble, and all subclass `ServexError`:
 

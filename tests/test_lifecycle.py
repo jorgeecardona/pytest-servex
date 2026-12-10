@@ -10,6 +10,7 @@ import pytest
 
 from pytest_servex import (
     Bind,
+    Conflict,
     Container,
     DockerUnavailable,
     ImageNotFound,
@@ -23,6 +24,7 @@ from pytest_servex import (
     logs,
     refresh,
     running,
+    start,
 )
 from pytest_servex._engine import DockerHost, Engine
 from pytest_servex.spec import RunningContainer
@@ -130,3 +132,25 @@ def test_refresh_follows_the_port_after_a_restart() -> None:
         current = refresh(started)
         assert current.endpoint(8080).port == live
         assert (current.id, current.spec) == (started.id, started.spec)
+
+
+@needs_docker
+def test_start_refuses_a_volume_that_exists_already() -> None:
+    name = _name("vol")
+    with Engine() as engine:
+        engine.call("POST", "/volumes/create", body={"Name": name})  # the user's own volume
+    try:
+        with pytest.raises(Conflict, match=name):
+            start(Volume(name))
+        with Engine() as engine:
+            assert engine.call("GET", f"/volumes/{name}")["Name"] == name  # still there (#9)
+    finally:
+        with Engine() as engine:
+            engine.call("DELETE", f"/volumes/{name}")
+
+
+@needs_docker
+def test_start_refuses_a_network_name_that_exists_already() -> None:
+    net = Network(_name("net"))
+    with running(net), pytest.raises(Conflict):
+        start(net)
