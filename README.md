@@ -40,8 +40,9 @@ pip install pytest-servex "psycopg[binary]"
 
 Requires Python 3.12+, pytest 8+ and a Docker daemon.
 
-`psycopg` is a dependency of pytest-servex, also when you use no Postgres. It needs a libpq:
-`psycopg[binary]` brings one.
+`psycopg` is the Postgres driver and a dependency of pytest-servex. It needs a libpq, and
+`psycopg[binary]` brings one. Without a libpq the other fixtures still work, and a Postgres
+fixture raises a `ServexError` that names `psycopg[binary]`.
 
 ## Quickstart
 

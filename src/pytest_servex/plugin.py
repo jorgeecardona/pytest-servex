@@ -19,7 +19,7 @@ from dataclasses import replace
 
 import pytest
 
-from pytest_servex import postgres, valkey
+from pytest_servex import _worker_id, postgres, valkey
 from pytest_servex.lifecycle import image_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
@@ -34,15 +34,6 @@ WORKER_PREFIX = "servex"
 Prepare = Callable[[str], None]
 
 
-class _MainWorkerId:
-    """Provides ``worker_id`` = ``"main"`` when neither pytest-xdist nor pytest-parallex does."""
-
-    @pytest.fixture(scope="session")
-    def worker_id(self) -> str:
-        """The worker name; always ``"main"`` in a serial run without a parallel plugin."""
-        return "main"
-
-
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Register a fallback ``worker_id`` fixture if no parallel plugin provides one.
@@ -54,7 +45,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "parallex-worker-id"
     )
     if not has_worker_id:
-        config.pluginmanager.register(_MainWorkerId(), "servex-worker-id")
+        config.pluginmanager.register(_worker_id, "servex-worker-id")
 
 
 @pytest.fixture(scope="session")
@@ -67,7 +58,11 @@ def servex_postgres_server() -> Iterator[PostgresServer]:
     (default ``postgres:17-alpine``) and removed at the end of the run. The tmpfs path of
     the data directory follows the image's ``PG_MAJOR``, so ``postgres:latest`` and
     ``pgvector/pgvector:pg18`` work (#8).
+
+    Raises:
+        ServexError: psycopg cannot be imported. Raised before a container starts (#12).
     """
+    postgres.require_psycopg()
     if url := os.environ.get(ENV_URL):
         yield PostgresServer(url=url)
         return

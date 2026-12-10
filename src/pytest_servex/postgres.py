@@ -3,20 +3,26 @@
 The template is built once per run (migrations and seed data go in here). Each worker
 then gets its own database with ``CREATE DATABASE ... TEMPLATE``, which copies the
 template's files instead of replaying migrations.
+
+psycopg is imported inside the functions that connect, never at module level. pytest
+imports this module in every run, and ``import psycopg`` raises ImportError on a machine
+with no libpq. That must not break a run that uses no Postgres (#12).
 """
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
-import psycopg
-from psycopg import sql
-
+from pytest_servex.errors import ServexError
 from pytest_servex.spec import Container, Endpoint, RunningContainer, Tmpfs
+
+if TYPE_CHECKING:
+    import psycopg
 
 USER = "servex"
 PASSWORD = "servex"  # noqa: S105  # a throwaway container on 127.0.0.1
@@ -31,12 +37,33 @@ PORT = 5432
 FIRST_MAJOR_WITH_NEW_DATA_PATH = 18
 
 
+def require_psycopg() -> None:
+    """Import psycopg, or raise a ``ServexError`` that says how to install it.
+
+    psycopg installs without a libpq, and then its import fails. ``psycopg[binary]``
+    brings a libpq (#12).
+
+    Raises:
+        ServexError: ``import psycopg`` raised ImportError.
+    """
+    try:
+        importlib.import_module("psycopg")
+    except ImportError as err:
+        raise ServexError(
+            f"the Postgres fixtures need psycopg, and it cannot be imported ({err}). "
+            f'Install it with a libpq: pip install "psycopg[binary]"'
+        ) from err
+
+
 def _ready(started: RunningContainer) -> bool:
     """True once Postgres answers a query over TCP.
 
     The image runs ``initdb`` with a temporary server that does not listen on TCP, so a
     TCP connection only succeeds once the real server is up.
     """
+    require_psycopg()
+    import psycopg
+
     try:
         with psycopg.connect(admin_url(started.endpoint(PORT)), connect_timeout=1) as conn:
             conn.execute("SELECT 1")
@@ -118,6 +145,8 @@ class PostgresDatabase:
 
 
 def _terminate_and_drop(conn: psycopg.Connection[Any], name: str) -> None:
+    from psycopg import sql
+
     # WITH (FORCE) closes other sessions on the database first (Postgres 13+).
     conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 
@@ -125,6 +154,10 @@ def _terminate_and_drop(conn: psycopg.Connection[Any], name: str) -> None:
 def create_empty(server: PostgresServer, name: str) -> PostgresDatabase:
     """Create (or recreate) an empty database ``name`` and return it."""
     check_identifier(name)
+    require_psycopg()
+    import psycopg
+    from psycopg import sql
+
     with psycopg.connect(server.url, autocommit=True) as conn:
         _terminate_and_drop(conn, name)
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
@@ -139,6 +172,10 @@ def clone(server: PostgresServer, template: str, name: str) -> PostgresDatabase:
     """
     check_identifier(template)
     check_identifier(name)
+    require_psycopg()
+    import psycopg
+    from psycopg import sql
+
     with psycopg.connect(server.url, autocommit=True) as conn:
         _terminate_and_drop(conn, name)
         conn.execute(
@@ -152,12 +189,20 @@ def clone(server: PostgresServer, template: str, name: str) -> PostgresDatabase:
 def drop(server: PostgresServer, name: str) -> None:
     """Drop database ``name``, closing its open connections first. Missing is fine."""
     check_identifier(name)
+    require_psycopg()
+    import psycopg
+
     with psycopg.connect(server.url, autocommit=True) as conn:
         _terminate_and_drop(conn, name)
 
 
 def worker_database_name(prefix: str, worker_id: str) -> str:
-    """Return the database name for one worker (``servex_f0``, ``servex_gw1``, ``servex_main``)."""
+    """Return the database name for one worker (``servex_f0``, ``servex_gw1``, ``servex_main``).
+
+    The worker id comes from the parallel plugin: ``f0`` under pytest-parallex, ``gw1`` under
+    pytest-xdist. A serial run gives ``servex_main``. With pytest-xdist installed and no
+    ``-n``, the id is xdist's ``master``, so the name is ``servex_master``.
+    """
     safe = re.sub(r"[^a-z0-9_]", "_", worker_id.lower())
     return check_identifier(f"{prefix}_{safe}")
 
