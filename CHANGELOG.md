@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Network.unique("app")` and `Volume.unique("data")` give a name with a random suffix, so
   pytest-xdist workers and concurrent runs do not collide. The README example uses it (#9).
 
+### Changed
+
+- Python 3.14 and 3.15 are tested and supported.
+
 ### Fixed
 
 - `start(Volume(name))` raises `Conflict` when the volume exists. It used to take the volume

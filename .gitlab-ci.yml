@@ -86,12 +86,32 @@ pages:
     paths:
       - public
 
+# The suite on every supported Python. `ci` above runs lint, typecheck, docs and the release on
+# the pinned 3.12. There is no Docker daemon here, so the tests that need one skip (-rs lists
+# them); `dind-tls` below runs those on every version. tests/test_tls.py needs the openssl
+# command. No allow_failure and no retry: a red version stays red.
+test-python:
+  # Not bookworm-slim: that tag is uv 0.9.30, which only knows Python 3.15.0a5.
+  image: ghcr.io/astral-sh/uv:debian-slim
+  needs: []
+  interruptible: true
+  parallel:
+    matrix:
+      - UV_PYTHON: ["3.12", "3.13", "3.14", "3.15"]
+  variables:
+    UV_PYTHON_PREFERENCE: only-managed
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends openssl
+  script:
+    - uv run --frozen pytest -q -rs
+
 # A real Docker daemon over tcp://, in the two modes of the `docker:dind` service (#4).
 # The tests reach the API and the published ports on the service host `docker`.
 # tests/test_dind.py does not skip when the daemon is unreachable, so a broken service is red.
 # No allow_failure and no retry: a red job stays red.
 .dind:
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  # Not bookworm-slim: that tag is uv 0.9.30, which only knows Python 3.15.0a5.
+  image: ghcr.io/astral-sh/uv:debian-slim
   needs: []
   interruptible: true
   services:
@@ -101,14 +121,17 @@ pages:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
-    - uv sync --frozen
-    - uv run pytest tests/test_dind.py tests/test_plugin.py tests/test_valkey.py -q -rs
+    - uv run --frozen pytest tests/test_dind.py tests/test_plugin.py tests/test_valkey.py -q -rs
 
 # The service's default mode: mutual TLS on 2376. The service writes the client files to
-# /certs/client, a volume the runner shares with the job.
+# /certs/client, a volume the runner shares with the job. It runs on every supported Python.
 dind-tls:
   extends: .dind
+  parallel:
+    matrix:
+      - UV_PYTHON: ["3.12", "3.13", "3.14", "3.15"]
   variables:
+    UV_PYTHON_PREFERENCE: only-managed
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_CERT_PATH: "/certs/client"
@@ -118,5 +141,7 @@ dind-tls:
 dind-plain:
   extends: .dind
   variables:
+    UV_PYTHON: "3.12"
+    UV_PYTHON_PREFERENCE: only-managed
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
