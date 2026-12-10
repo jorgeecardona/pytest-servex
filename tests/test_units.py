@@ -6,6 +6,7 @@ from pytest_servex import errors, lifecycle, postgres, valkey
 from pytest_servex._engine import DockerHost, demux_logs
 from pytest_servex.postgres import PostgresDatabase
 from pytest_servex.spec import Bind, Container, Mount, Network, Tmpfs, Volume
+from tests.fake_engine import use_fake_engine
 
 
 @pytest.mark.parametrize(
@@ -142,6 +143,7 @@ def test_worker_database_name(worker: str, expected: str) -> None:
         ("postgres:16.4", "/var/lib/postgresql/data"),
         ("postgres:18", "/var/lib/postgresql"),
         ("postgres:18-alpine", "/var/lib/postgresql"),
+        ("pgvector/pgvector:pg18", "/var/lib/postgresql"),
         ("my.registry/postgres", "/var/lib/postgresql/data"),
     ],
 )
@@ -149,6 +151,94 @@ def test_postgres_image_moves_tmpfs_for_18(image: str, data: str) -> None:
     service = postgres.postgres_image(image)
     assert service.image == image
     assert service.mounts == (Tmpfs(data),)
+
+
+PG18_ENV = (
+    "PATH=/usr/lib/postgresql/18/bin",
+    "PG_MAJOR=18",
+    "PGDATA=/var/lib/postgresql/18/docker",
+)
+PG17_ENV = ("PATH=/usr/local/bin", "PG_MAJOR=17", "PGDATA=/var/lib/postgresql/data")
+
+
+@pytest.mark.parametrize(
+    ("env", "major"),
+    [
+        (PG18_ENV, 18),
+        (PG17_ENV, 17),
+        (("PG_MAJOR=devel",), None),
+        (("NOT_PG_MAJOR=18", "PATH=/x"), None),
+        ((), None),
+    ],
+)
+def test_major_from_env(env: tuple[str, ...], major: int | None) -> None:
+    assert postgres.major_from_env(env) == major
+
+
+@pytest.mark.parametrize(
+    ("image", "major"),
+    [
+        ("postgres", None),
+        ("postgres:latest", None),
+        ("postgres:alpine", None),
+        ("postgres:alpine3.21", None),
+        ("postgres:17-alpine", 17),
+        ("postgres:16.4", 16),
+        ("postgres:18.1-alpine", 18),
+        ("pgvector/pgvector:pg18", 18),
+        ("pgvector/pgvector:0.8.1-pg17", 17),
+        ("timescale/timescaledb:latest-pg18", 18),
+        ("postgis/postgis:18-3.6", 18),
+        ("registry:5000/team/pg", None),
+        ("registry:5000/team/pg:18", 18),
+        ("postgres@sha256:18ab", None),
+        ("postgres:18@sha256:ab", 18),
+    ],
+)
+def test_major_from_tag(image: str, major: int | None) -> None:
+    assert postgres.major_from_tag(image) == major
+
+
+@pytest.mark.parametrize(
+    ("image", "env", "data"),
+    [
+        ("postgres:latest", PG18_ENV, "/var/lib/postgresql"),
+        ("postgres", PG18_ENV, "/var/lib/postgresql"),
+        ("postgres@sha256:ab", PG18_ENV, "/var/lib/postgresql"),
+        ("postgres:latest", PG17_ENV, "/var/lib/postgresql/data"),
+        ("mirror/pg:18", PG17_ENV, "/var/lib/postgresql/data"),  # the config wins over the tag
+        ("built/from-source:pg18", ("PATH=/x",), "/var/lib/postgresql"),  # no PG_MAJOR: the tag
+    ],
+)
+def test_postgres_image_reads_the_major_from_the_image_config(
+    image: str, env: tuple[str, ...], data: str
+) -> None:
+    assert postgres.postgres_image(image, env).mounts == (Tmpfs(data),)  # (#8)
+
+
+def test_image_env_reads_the_config_of_a_local_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = use_fake_engine(monkeypatch, lambda _method, _path: {"Config": {"Env": list(PG18_ENV)}})
+    assert lifecycle.image_env("pgvector/pgvector:pg18") == PG18_ENV
+    assert fake.calls == [("GET", "/images/pgvector/pgvector:pg18/json")]
+
+
+def test_image_env_pulls_an_image_that_is_not_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    pulled: list[bool] = []
+
+    def handler(method: str, path: str) -> dict[str, object]:
+        if path == "/images/create":
+            pulled.append(True)
+        elif not pulled:
+            raise errors.NotFound(404, "No such image")
+        return {"Config": {"Env": None}}  # an image with no environment
+
+    fake = use_fake_engine(monkeypatch, handler)
+    assert lifecycle.image_env("postgres:latest") == ()
+    assert [path for _, path in fake.calls] == [
+        "/images/postgres:latest/json",
+        "/images/create",
+        "/images/postgres:latest/json",
+    ]
 
 
 def test_sqlalchemy_url() -> None:

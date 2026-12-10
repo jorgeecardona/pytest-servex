@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `servex_postgres_clean` now resets the database before every test. The first clean test after a
   `servex_postgres` test used to see that test's tables and rows (#5).
+- `SERVEX_POSTGRES_IMAGE` works with Postgres 18 images whose tag does not start with `18`:
+  `postgres:latest`, `postgres:alpine`, `pgvector/pgvector:pg18`, a digest. The container used
+  to exit at start (#8).
 
 ## [0.4.3] - 2026-12-10
 

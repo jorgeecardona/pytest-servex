@@ -125,6 +125,24 @@ def _pull(engine: Engine, image: str) -> None:
         raise ImageNotFound(err.status, f"pull of {image} failed: {err.message}") from err
 
 
+def image_env(image: str) -> tuple[str, ...]:
+    """Return the environment in the image's config, as ``NAME=value`` strings.
+
+    An image that is not local is pulled first.
+
+    Raises:
+        ImageNotFound: The image is not local and the pull failed.
+    """
+    path = f"/images/{image}/json"
+    with Engine() as engine:
+        try:
+            info = engine.call("GET", path)
+        except NotFound:
+            _pull(engine, image)
+            info = engine.call("GET", path)
+    return tuple((info.get("Config") or {}).get("Env") or ())
+
+
 def _create_container(engine: Engine, spec: Container) -> str:
     publish_ip = "127.0.0.1" if engine.host.kind == "unix" else ""
     body = container_create_body(spec, run_labels(), publish_ip)

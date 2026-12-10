@@ -172,3 +172,22 @@ def test_clean(servex_postgres_clean):
 def test_clean_fixture_resets_after_a_servex_postgres_test(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_inner=INNER_DIRTY_THEN_CLEAN)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=2)  # (#5)
+
+
+INNER_VERSION = """
+import psycopg
+
+
+def test_server_answers(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+"""
+
+
+def test_postgres_image_without_a_version_in_the_tag(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # postgres:latest is Postgres 18 or newer: the data path comes from its config (#8).
+    monkeypatch.setenv("SERVEX_POSTGRES_IMAGE", "postgres:latest")
+    pytester.makepyfile(test_inner=INNER_VERSION)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)

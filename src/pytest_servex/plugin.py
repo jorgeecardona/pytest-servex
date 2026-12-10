@@ -20,7 +20,7 @@ from dataclasses import replace
 import pytest
 
 from pytest_servex import postgres, valkey
-from pytest_servex.lifecycle import remove_stale, running
+from pytest_servex.lifecycle import image_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
 
@@ -64,14 +64,16 @@ def servex_postgres_server() -> Iterator[PostgresServer]:
     If ``SERVEX_POSTGRES_URL`` is set (for example in CI, with a Postgres service), that
     server is used and nothing is started. The URL must reach a database the user may
     create databases from. Otherwise a container is started from ``SERVEX_POSTGRES_IMAGE``
-    (default ``postgres:17-alpine``) and removed at the end of the run.
+    (default ``postgres:17-alpine``) and removed at the end of the run. The tmpfs path of
+    the data directory follows the image's ``PG_MAJOR``, so ``postgres:latest`` and
+    ``pgvector/pgvector:pg18`` work (#8).
     """
     if url := os.environ.get(ENV_URL):
         yield PostgresServer(url=url)
         return
     service = postgres.POSTGRES
     if image := os.environ.get(ENV_IMAGE):
-        service = postgres.postgres_image(image)
+        service = postgres.postgres_image(image, image_env(image))
     remove_stale()
     with running(service) as started:
         yield PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))

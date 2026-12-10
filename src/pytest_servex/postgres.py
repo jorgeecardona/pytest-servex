@@ -8,6 +8,7 @@ template's files instead of replaying migrations.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -22,6 +23,8 @@ PASSWORD = "servex"  # noqa: S105  # a throwaway container on 127.0.0.1
 ADMIN_DATABASE = "postgres"
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_PG_IN_TAG = re.compile(r"pg(\d+)")
+_LEADING_NUMBER = re.compile(r"(\d+)")
 
 
 PORT = 5432
@@ -159,14 +162,44 @@ def worker_database_name(prefix: str, worker_id: str) -> str:
     return check_identifier(f"{prefix}_{safe}")
 
 
-def postgres_image(image: str) -> Container:
+def major_from_env(env: Iterable[str]) -> int | None:
+    """Return the Postgres major version in an image's environment (``PG_MAJOR=18``).
+
+    ``env`` is ``Config.Env`` of the image: ``NAME=value`` strings. Returns None when
+    ``PG_MAJOR`` is missing or is not a number.
+    """
+    for item in env:
+        name, _, value = item.partition("=")
+        if name == "PG_MAJOR" and value.isdigit():
+            return int(value)
+    return None
+
+
+def major_from_tag(image: str) -> int | None:
+    """Return the Postgres major version that the image's tag names, or None.
+
+    ``pg18`` anywhere in the tag wins (``pgvector/pgvector:0.8.1-pg18``), then a number at
+    the start (``postgres:18.1-alpine``). No tag, ``latest`` and a digest give None.
+    """
+    name = image.split("@", 1)[0]
+    _, sep, tag = name.rpartition(":")
+    if not sep or "/" in tag:  # no tag; the colon belongs to a registry port
+        return None
+    found = _PG_IN_TAG.search(tag) or _LEADING_NUMBER.match(tag)
+    return int(found.group(1)) if found else None
+
+
+def postgres_image(image: str, env: Iterable[str] = ()) -> Container:
     """Return the Postgres service with another image, for example ``postgres:18``.
 
     Postgres 18 images keep data under ``/var/lib/postgresql`` instead of
     ``/var/lib/postgresql/data``, so the tmpfs mount follows the major version.
+
+    The major version is read from ``env``, the image's own environment (``PG_MAJOR``),
+    and from the tag only when ``env`` does not have it. So ``postgres:latest`` needs
+    ``env``. With no version in either place the mount is ``/var/lib/postgresql/data`` (#8).
     """
-    tag = image.rsplit(":", 1)[-1] if ":" in image else ""
-    major = tag.split(".", 1)[0].split("-", 1)[0]
-    new_layout = major.isdigit() and int(major) >= FIRST_MAJOR_WITH_NEW_DATA_PATH
+    major = major_from_env(env) or major_from_tag(image)
+    new_layout = major is not None and major >= FIRST_MAJOR_WITH_NEW_DATA_PATH
     data = "/var/lib/postgresql" if new_layout else "/var/lib/postgresql/data"
     return replace(POSTGRES, image=image, mounts=(Tmpfs(data),))

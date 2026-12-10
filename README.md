@@ -204,7 +204,8 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 
 - `SERVEX_POSTGRES_URL`: use this server and start nothing (for example a CI service). It must
   point at a database whose user may create databases.
-- `SERVEX_POSTGRES_IMAGE`: the image to start. Default `postgres:17-alpine`.
+- `SERVEX_POSTGRES_IMAGE`: the image to start. Default `postgres:17-alpine`. Any tag works
+  (`postgres:latest`, `pgvector/pgvector:pg18`): the Postgres version is read from the image.
 - `SERVEX_VALKEY_URL`: use this Valkey or Redis server and start nothing
   (`redis://[:password@]host:port`). An external server has 16 databases by default, so at most
   16 workers.
