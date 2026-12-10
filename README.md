@@ -202,7 +202,7 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 | `NotReady` | `TimeoutError` | The ready check timed out, or the container exited first. Has `.logs`. |
 | `ImageNotFound` | `LookupError` | The image is missing and `pull="never"`, or the pull failed. |
 | `NotFound` | `LookupError` | Docker has no such object (HTTP 404). |
-| `Conflict` | | A name is taken, or a network or volume is still in use (HTTP 409). |
+| `Conflict` | | A name is taken, or a volume is still in use (HTTP 409). |
 | `DockerUnavailable` | `ConnectionError` | The Docker socket is missing or refuses connections, or the TLS handshake failed. |
 | `TLSConfigError` | `ValueError` | TLS is asked for and `ca.pem`, `cert.pem` or `key.pem` is missing or unreadable. |
 

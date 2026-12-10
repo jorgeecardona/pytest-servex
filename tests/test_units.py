@@ -106,6 +106,39 @@ def test_remove_stale_passes_when_another_session_removes_the_same_container(
     assert ("DELETE", "/containers/c1") in fake.calls
 
 
+def test_remove_stale_skips_a_network_whose_container_is_still_being_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another session is removing the container, so Docker still counts it on the
+    # network and answers 403 (active endpoints), not 409 (#11).
+    dead = {**lifecycle.run_labels(), lifecycle.LABEL_PID: DEAD_PID}
+    listing = {**_listing(dead), "/networks": [{"Id": "n1", "Labels": dead}]}
+
+    def handler(method: str, path: str) -> object:
+        if (method, path) == ("DELETE", "/containers/c1"):
+            raise errors.Conflict(409, "removal of container c1 is already in progress")
+        if (method, path) == ("DELETE", "/networks/n1"):
+            raise errors.DockerError(403, "network n1 has active endpoints")
+        return listing[path]
+
+    fake = use_fake_engine(monkeypatch, handler)
+    assert lifecycle.remove_stale() == 0
+    assert ("DELETE", "/networks/n1") in fake.calls
+
+
+def test_remove_stale_raises_other_docker_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = _listing({**lifecycle.run_labels(), lifecycle.LABEL_PID: DEAD_PID})
+
+    def handler(method: str, path: str) -> object:
+        if method == "DELETE":
+            raise errors.DockerError(500, "boom")
+        return listing[path]
+
+    use_fake_engine(monkeypatch, handler)
+    with pytest.raises(errors.DockerError, match="boom"):
+        lifecycle.remove_stale()
+
+
 def test_demux_logs_strips_frame_headers() -> None:
     frame = b"\x01\x00\x00\x00\x00\x00\x00\x03abc" + b"\x02\x00\x00\x00\x00\x00\x00\x02de"
     assert demux_logs(frame) == "abcde"

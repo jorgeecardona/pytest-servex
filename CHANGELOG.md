@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or older have no such label and are not removed: delete them with
   `docker rm -f $(docker ps -aq --filter label=pytest-servex)` (#11).
 - Two sessions that clean up the same killed run at once (pytest-xdist workers) no longer fail
-  with `Conflict` (#11).
+  when Docker answers that a container is being removed or that its network is still in use (#11).
 - A serial run no longer prints `PytestRemovedIn10Warning` for the `worker_id` fixture, so it
   passes with `filterwarnings = error` (#12).
 - pytest starts on a machine where psycopg has no libpq. Before, every pytest run in that

@@ -328,8 +328,9 @@ def _create_volume(engine: Engine, spec: Volume) -> None:
 def stop(running: Running) -> None:
     """Remove what ``start`` created. Something already gone is fine.
 
-    A container is removed with its anonymous volumes. A network or volume still in use
-    by a container raises ``Conflict``: stop containers first.
+    A container is removed with its anonymous volumes. Stop containers first: a volume
+    still in use by a container raises ``Conflict`` (409), and a network still in use
+    raises ``DockerError`` with status 403.
     """
     with Engine() as engine:
         match running:
@@ -390,17 +391,28 @@ def _stale(labels: dict[str, str] | None, host: str, namespace: str) -> bool:
     return is_stale(labels, host, namespace, pid_alive=pid.isdigit() and _pid_alive(int(pid)))
 
 
+_BUSY_OR_GONE = frozenset({403, 404, 409})
+
+
 def _remove_stale(engine: Engine, path: str, query: dict[str, str] | None = None) -> int:
     """Delete one stale object. Return 1 if this call removed it, else 0.
 
-    ``Conflict`` is not an error here: another session is removing the same object
-    (pytest-xdist workers all call ``remove_stale`` at start), or the object is still
-    in use by a container that is being removed. A later run removes what is left (#11).
+    Three answers are not errors here, because another session is removing the same
+    killed run (pytest-xdist workers all call ``remove_stale`` at start):
+
+    - 404: the object is gone already.
+    - 409: the removal is in progress, or a volume is still in use by a container that
+      is being removed.
+    - 403: a network still has a container that is being removed.
+
+    A later run removes what is left (#11).
     """
     try:
         engine.call("DELETE", path, query=query)
-    except (NotFound, Conflict):
-        return 0
+    except DockerError as err:
+        if err.status in _BUSY_OR_GONE:
+            return 0
+        raise
     return 1
 
 
