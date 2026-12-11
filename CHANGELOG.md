@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- pytest-xdist: all workers share one Postgres container, one template and one Valkey
+  container. The prepare function runs once per run, not once per worker. The controller
+  removes the containers when the run ends. `SERVEX_LOCK_TIMEOUT` (default `10m`) sets how
+  long a worker waits for another worker's build. A `container_fixture` container still
+  starts once per worker (#19).
 - `SERVEX_MAX_AGE=2h` makes every run also remove pytest-servex containers older than that,
   for a CI runner where every job has a new host name. Off by default (#25).
 - `SERVEX_IMAGE_PREFIX=mirror.example/hub` pulls and starts every image with no registry host

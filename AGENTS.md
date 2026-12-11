@@ -6,8 +6,10 @@ Guidance for AI coding agents working in this repo. Humans: read README.md and C
 
 pytest-servex: a pytest plugin that starts the Docker containers your tests need, with one
 database per worker.
-Under pytest-parallex one container serves the whole run. Under pytest-xdist each worker starts its
-own.
+Under pytest-parallex one container serves the whole run. Under pytest-xdist the Postgres and
+Valkey servers and the Postgres template are shared too: one worker builds each under a file lock
+(`_shared.py`), and the controller removes the containers. A `container_fixture` container still
+starts once per xdist worker.
 
 ## Build
 
@@ -55,4 +57,6 @@ Jorge, 2026-11-16: the Zen of Python is the guide.
 - Version lives as `__version__` in `src/pytest_servex/__init__.py`; `pyproject.toml` reads it
   via `[tool.hatch.version]` (`version` is `dynamic`). The pre-commit hook auto-bumps it when
   `src/` changes. Do not edit versions by hand elsewhere.
+- With pytest-xdist installed and no `-n`, `worker_id` is xdist's `master`. A test that asserts
+  `servex_main` passes `-p no:xdist` to its inner run.
 - Record follow-ups in `docs/issues/`, not as scattered TODO comments.

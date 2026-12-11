@@ -38,7 +38,7 @@ def test_database(servex_postgres):
 def test_serial_run_passes_with_warnings_as_errors(pytester: pytest.Pytester) -> None:
     # pytest 9 warns about a session fixture defined as an instance method (#12).
     pytester.makepyfile(test_inner=INNER_WORKER_ID)
-    result = pytester.runpytest_subprocess("-p", "no:parallex", "-W", "error")
+    result = pytester.runpytest_subprocess("-p", "no:parallex", "-p", "no:xdist", "-W", "error")
     result.assert_outcomes(passed=1)
 
 

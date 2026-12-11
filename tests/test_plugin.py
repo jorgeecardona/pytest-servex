@@ -78,7 +78,8 @@ def test_serial_run_uses_one_database(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = _servex_containers()
-    lines = _run(pytester, monkeypatch, "-p", "no:parallex")
+    # no:xdist too: with xdist loaded and no -n, the worker id is "master", not "main".
+    lines = _run(pytester, monkeypatch, "-p", "no:parallex", "-p", "no:xdist")
     assert lines.count("prepare") == 1
     tests = [line for line in lines if line.startswith("test ")]
     assert {line.split()[1] for line in tests} == {"servex_main"}
@@ -384,7 +385,8 @@ def test_factory_makes_and_drops_named_databases(
     with running(postgres.POSTGRES) as started:
         url = postgres.admin_url(started.endpoint(postgres.PORT))
         monkeypatch.setenv("SERVEX_POSTGRES_URL", url)
-        pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=4)
+        result = pytester.runpytest_subprocess("-p", "no:parallex", "-p", "no:xdist")
+        result.assert_outcomes(passed=4)
         _, *names = log.read_text().splitlines()
         assert names == ["servex_main_analytics", "servex_main_tenant"]
         with psycopg.connect(url) as conn:
@@ -419,7 +421,8 @@ def test_names(servex_postgres, servex_postgres_template, servex_postgres_factor
 def test_template_name_and_worker_prefix_can_be_overridden(pytester: pytest.Pytester) -> None:
     pytester.makeconftest(NAMES_CONFTEST)
     pytester.makepyfile(test_inner=INNER_NAMES)
-    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#22)
+    result = pytester.runpytest_subprocess("-p", "no:parallex", "-p", "no:xdist")
+    result.assert_outcomes(passed=1)  # (#22)
 
 
 INNER_FACTORY_WORKERS = """

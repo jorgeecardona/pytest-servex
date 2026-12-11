@@ -10,13 +10,22 @@ Fixture graph::
 Under pytest-parallex the first two are built in the controller before the fork, so one
 container and one template serve every worker. ``servex_postgres`` requests
 ``worker_id``, which is how parallex knows to build it in each worker instead.
+
+Under pytest-xdist each worker runs its own session. The controller sends a ``SharedRun``
+to every worker (``pytest_configure_node``). The first worker that needs the server starts
+the container under a file lock, and the first that needs the template builds it. The
+others read the URL and the name from a file. The controller removes the container in
+``pytest_sessionfinish`` (#19).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import signal
+import tempfile
 import threading
+import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,8 +35,16 @@ from typing import Any, Protocol
 import pytest
 
 from pytest_servex import _worker_id, fixtures, postgres, valkey
+from pytest_servex._shared import WORKERINPUT_KEY, SharedRun, lock_timeout_from_env, once
 from pytest_servex.errors import DockerUnavailable, ServexError
-from pytest_servex.lifecycle import image_env, max_age_from_env, remove_stale, running
+from pytest_servex.lifecycle import (
+    image_env,
+    max_age_from_env,
+    remove_run,
+    remove_stale,
+    running,
+    start_shared,
+)
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Container, SettingValue
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
@@ -139,6 +156,7 @@ def pytest_configure(config: pytest.Config) -> None:
     missing_policy(config)  # a wrong SERVEX_MISSING stops the run here
     try:
         max_age_from_env()  # and so does a wrong SERVEX_MAX_AGE (#25)
+        lock_timeout_from_env()  # and a wrong SERVEX_LOCK_TIMEOUT (#19)
     except ServexError as error:
         raise pytest.UsageError(str(error)) from error
 
@@ -222,6 +240,72 @@ def pytest_sessionstart() -> None:
         signal.signal(signal.SIGTERM, _exit_on_sigterm)
 
 
+_SHARED_RUN = pytest.StashKey[SharedRun]()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:  # noqa: ANN401  # xdist's WorkerController; xdist is optional
+    """Send the run's ``SharedRun`` to a pytest-xdist worker before it starts.
+
+    This is an xdist hook, called in the controller once per worker, a replacement for a
+    crashed worker included. ``optionalhook`` lets the plugin load without xdist. A worker
+    on another machine (``--tx ssh=...``) gets nothing: it cannot see the directory, so it
+    starts its own containers (#19).
+    """
+    if not node.gateway.spec.popen:
+        return
+    config: pytest.Config = node.config
+    run = config.stash.get(_SHARED_RUN, None)
+    if run is None:
+        run = SharedRun(
+            directory=Path(tempfile.mkdtemp(prefix="pytest-servex-")),
+            run_id=str(node.workerinput["testrunuid"]),
+            owner_pid=os.getpid(),
+        )
+        config.stash[_SHARED_RUN] = run
+    node.workerinput[WORKERINPUT_KEY] = run.as_workerinput()
+
+
+def shared_run(config: pytest.Config) -> SharedRun | None:
+    """Return the ``SharedRun`` the xdist controller sent to this worker, else None.
+
+    None in a serial run, under pytest-parallex and in the xdist controller. It reads
+    ``config.workerinput`` and not ``PYTEST_XDIST_WORKER``: a pytest that a test starts
+    inherits the variable, and it is not a worker of this run (#19).
+    """
+    workerinput: Mapping[str, Any] | None = getattr(config, "workerinput", None)
+    return None if workerinput is None else SharedRun.from_workerinput(workerinput)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """In the pytest-xdist controller, remove the containers the workers shared.
+
+    xdist stops the workers in its own ``pytest_sessionfinish``. ``trylast`` runs this one
+    after it, so each worker has dropped its database before the server goes. It also runs
+    after Ctrl-C and after SIGTERM (#24). A controller killed with SIGKILL removes nothing:
+    the containers carry its pid, so the next run's ``remove_stale`` removes them.
+
+    Docker is asked only when a worker took a lock, so a run that never used a servex
+    fixture needs no Docker here. An error becomes a warning: the tests have run (#19).
+    """
+    run = session.config.stash.get(_SHARED_RUN, None)
+    if run is None:
+        return
+    del session.config.stash[_SHARED_RUN]
+    try:
+        if any(run.directory.iterdir()):
+            remove_run(run.run_id)
+    except (ServexError, OSError) as error:
+        warnings.warn(
+            f"pytest-servex could not remove the containers of this run: {error}",
+            pytest.PytestWarning,
+            stacklevel=1,
+        )
+    finally:
+        shutil.rmtree(run.directory, ignore_errors=True)
+
+
 def pytest_unconfigure() -> None:
     """Give SIGTERM its default handler back, if the handler is still this plugin's (#24)."""
     if threading.current_thread() is not threading.main_thread():
@@ -271,7 +355,9 @@ def servex_postgres_service(servex_postgres_settings: Settings) -> Container:
 
 
 @pytest.fixture(scope="session")
-def servex_postgres_server(servex_postgres_service: Container) -> Iterator[PostgresServer]:
+def servex_postgres_server(
+    servex_postgres_service: Container, pytestconfig: pytest.Config
+) -> Iterator[PostgresServer]:
     """The run's Postgres server.
 
     If ``SERVEX_POSTGRES_URL`` is set (for example in CI, with a Postgres service), that
@@ -279,12 +365,28 @@ def servex_postgres_server(servex_postgres_service: Container) -> Iterator[Postg
     create databases from. Otherwise a container is started from ``servex_postgres_service``
     and removed at the end of the run.
 
+    Under pytest-xdist one worker starts the container and the others use it. The
+    controller removes it when the run ends (#19).
+
     Raises:
         ServexError: psycopg cannot be imported. Raised before a container starts (#12).
+            Under pytest-xdist: the container failed to start in another worker, or the
+            lock was not free within ``SERVEX_LOCK_TIMEOUT``.
     """
     postgres.require_psycopg()
     if url := os.environ.get(ENV_URL):
         yield PostgresServer(url=url)
+        return
+    if (run := shared_run(pytestconfig)) is not None:
+
+        def start_once() -> str:
+            remove_stale()
+            started = start_shared(
+                servex_postgres_service, run_id=run.run_id, owner_pid=run.owner_pid
+            )
+            return postgres.admin_url(started.endpoint(postgres.PORT))
+
+        yield PostgresServer(url=once(run, "postgres-server", start_once))
         return
     remove_stale()
     with running(servex_postgres_service) as started:
@@ -360,12 +462,26 @@ def servex_postgres_template(
     servex_postgres_server: PostgresServer,
     servex_postgres_prepare: Prepare | None,
     servex_postgres_template_name: str,
+    pytestconfig: pytest.Config,
 ) -> str:
-    """The name of the template database, built once per run."""
-    template = postgres.create_empty(servex_postgres_server, servex_postgres_template_name)
-    if servex_postgres_prepare is not None:
-        servex_postgres_prepare(template.url)
-    return template.name
+    """The name of the template database, built once per run.
+
+    Under pytest-xdist one worker builds it and runs ``servex_postgres_prepare``. The
+    others wait for it. That holds with ``SERVEX_POSTGRES_URL`` too (#19).
+
+    Raises:
+        ServexError: Under pytest-xdist: ``servex_postgres_prepare`` failed in another
+            worker, or the lock was not free within ``SERVEX_LOCK_TIMEOUT``.
+    """
+
+    def build() -> str:
+        template = postgres.create_empty(servex_postgres_server, servex_postgres_template_name)
+        if servex_postgres_prepare is not None:
+            servex_postgres_prepare(template.url)
+        return template.name
+
+    run = shared_run(pytestconfig)
+    return build() if run is None else once(run, "postgres-template", build)
 
 
 @pytest.fixture(scope="session")
@@ -480,15 +596,35 @@ def servex_valkey_service(servex_valkey_settings: Settings) -> Container:
 
 
 @pytest.fixture(scope="session")
-def servex_valkey_server(servex_valkey_service: Container) -> Iterator[ValkeyServer]:
+def servex_valkey_server(
+    servex_valkey_service: Container, pytestconfig: pytest.Config
+) -> Iterator[ValkeyServer]:
     """The run's Valkey server.
 
     If ``SERVEX_VALKEY_URL`` is set (``redis://[:password@]host:port``), that server is used
     and nothing is started. Otherwise a container is started from ``servex_valkey_service``
     and removed at the end of the run.
+
+    Under pytest-xdist one worker starts the container and the others use it. The
+    controller removes it when the run ends (#19).
+
+    Raises:
+        ServexError: Under pytest-xdist: the container failed to start in another worker,
+            or the lock was not free within ``SERVEX_LOCK_TIMEOUT``.
     """
     if url := os.environ.get(ENV_VALKEY_URL):
         yield ValkeyServer(url=url)
+        return
+    if (run := shared_run(pytestconfig)) is not None:
+
+        def start_once() -> str:
+            remove_stale()
+            started = start_shared(
+                servex_valkey_service, run_id=run.run_id, owner_pid=run.owner_pid
+            )
+            return valkey.url_for(started.endpoint(valkey.PORT))
+
+        yield ValkeyServer(url=once(run, "valkey-server", start_once))
         return
     remove_stale()
     with running(servex_valkey_service) as started:

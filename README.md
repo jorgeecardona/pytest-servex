@@ -25,8 +25,8 @@ Request `servex_postgres` or `servex_valkey` in a test and get a database of you
 plain Python.
 
 With [pytest-parallex](https://pypi.org/project/pytest-parallex/) the container starts once for
-the whole run and each worker gets its own database on it. With pytest-xdist each worker starts
-its own container.
+the whole run and each worker gets its own database on it. With pytest-xdist it is the same for
+`servex_postgres` and `servex_valkey`: one worker starts the container and the others use it.
 
 It is an alternative to
 [testcontainers](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#why-pytest-servex).
@@ -333,8 +333,22 @@ def servex_postgres_service(servex_postgres_service):
    `fsync` off, one machine, 2026-12-11).
 
 Under [pytest-parallex](https://pypi.org/project/pytest-parallex/) steps 1 and 2 run once in
-the controller, before the fork. Under pytest-xdist each worker runs its own session, so each
-worker starts its own container.
+the controller, before the fork.
+
+Under pytest-xdist each worker runs its own session, so the workers agree through a file lock:
+
+- The first worker that needs the server starts the container. The others read its URL from
+  a file. The same holds for `servex_valkey`.
+- The first worker that needs the template builds it and runs your prepare function. The
+  others wait, then copy it.
+- The controller removes the container when the run ends, also after Ctrl-C or SIGTERM.
+- A worker that is killed loses only its own test. xdist starts a new worker, and that one
+  uses the same container. A worker killed inside the prepare function frees the lock, and
+  the next worker builds the template again.
+- A prepare function that raises fails the Postgres tests of every worker with that message.
+  It runs once.
+- A worker waits at most 10 minutes for the lock, then raises `ServexError`. Set
+  `SERVEX_LOCK_TIMEOUT` (for example `30m`) for longer migrations.
 
 ## Outside pytest
 
@@ -388,6 +402,8 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 - `SERVEX_MAX_AGE`: also remove pytest-servex containers older than this, for example `2h`.
   Off by default. See
   [A shared Docker host](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#a-shared-docker-host).
+- `SERVEX_LOCK_TIMEOUT`: how long a pytest-xdist worker waits while another worker starts the
+  container or builds the template, for example `30m`. Default `10m`.
 - `servex_postgres_load` (ini option, not a variable): SQL files to run on the template. See
   [Load SQL files](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#load-sql-files).
 - `DOCKER_HOST`: the Docker API, `unix://` or `tcp://`. Podman's Docker-compatible socket is
@@ -585,13 +601,16 @@ implementations.
 - `http_ready` and `log_ready`: wait for a service before tests start.
 - Automatic cleanup of containers from killed runs, no Ryuk sidecar.
 - SIGTERM (a cancelled CI job) runs fixture teardown, so the containers are removed.
-- Works with pytest-parallex (one container for the run) and pytest-xdist (one per worker).
+- Works with pytest-parallex and pytest-xdist: one Postgres or Valkey container and one template
+  for the run.
 - No Docker SDK: talks to the Docker API with the standard library only.
 
 ## Limits
 
 - Podman's Docker-compatible socket is meant to work but is not tested yet.
-- pytest-xdist: each worker starts its own container, so migrations run once per worker.
+- pytest-xdist: a `container_fixture` container still starts once per worker. Only the
+  Postgres and Valkey servers and the Postgres template are shared.
+- pytest-xdist workers on another machine (`--tx ssh=...`) each start their own containers.
 - A `tcp://` `DOCKER_HOST` is plain HTTP unless `DOCKER_TLS_VERIFY` or `DOCKER_TLS` is set. See
   [TLS](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#tls). Without them, use a unix socket or a trusted network.
 - TLS needs a client certificate (`cert.pem`, `key.pem`). A key with a passphrase is not

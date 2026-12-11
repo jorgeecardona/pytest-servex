@@ -4,11 +4,15 @@ Starting a container costs three API requests on one connection (create, start,
 inspect), plus a streamed pull the first time an image is missing. Every object carries
 labels with the run's pid, pid namespace and host, so ``remove_stale`` can delete what a
 killed run left.
+
+Under pytest-xdist the workers share one container. It carries the controller's pid and a
+run label, so the controller can remove it with ``remove_run`` (#19).
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import socket
@@ -44,6 +48,7 @@ LABEL = "pytest-servex"
 LABEL_PID = "pytest-servex.pid"
 LABEL_HOST = "pytest-servex.host"
 LABEL_PIDNS = "pytest-servex.pidns"
+LABEL_RUN = "pytest-servex.run"
 
 ENV_IMAGE_PREFIX = "SERVEX_IMAGE_PREFIX"
 ENV_MAX_AGE = "SERVEX_MAX_AGE"
@@ -74,6 +79,16 @@ def run_labels() -> dict[str, str]:
         LABEL_HOST: socket.gethostname(),
         LABEL_PIDNS: pid_namespace(),
     }
+
+
+def shared_labels(run_id: str, owner_pid: int) -> dict[str, str]:
+    """Return the labels of an object that every pytest-xdist worker of one run shares.
+
+    The pid is the controller's, not the worker's. A worker can die while the run goes on,
+    and ``remove_stale`` of another run must not remove the container then. ``LABEL_RUN``
+    is what ``remove_run`` filters on (#19).
+    """
+    return {**run_labels(), LABEL_PID: str(owner_pid), LABEL_RUN: run_id}
 
 
 def is_stale(labels: dict[str, str], host: str, namespace: str, *, pid_alive: bool) -> bool:
@@ -275,11 +290,11 @@ def image_env(image: str) -> tuple[str, ...]:
     return tuple(env)
 
 
-def _create_container(engine: Engine, spec: Container) -> str:
+def _create_container(engine: Engine, spec: Container, labels: dict[str, str]) -> str:
     publish_ip = "127.0.0.1" if engine.host.kind == "unix" else ""
     # The spec keeps the name the user wrote. Only the requests carry the mirror's name.
     image = mirrored(spec.image)
-    body = container_create_body(replace(spec, image=image), run_labels(), publish_ip)
+    body = container_create_body(replace(spec, image=image), labels, publish_ip)
     if spec.pull == "always":
         _pull(engine, image)
     try:
@@ -316,8 +331,10 @@ def refresh(started: RunningContainer) -> RunningContainer:
         return _inspect(engine, started.id, started.spec)
 
 
-def _start_container(engine: Engine, spec: Container, timeout: float) -> RunningContainer:
-    container_id = _create_container(engine, spec)
+def _start_container(
+    engine: Engine, spec: Container, timeout: float, labels: dict[str, str] | None = None
+) -> RunningContainer:
+    container_id = _create_container(engine, spec, labels or run_labels())
     try:
         for network in spec.networks[1:]:
             engine.call(
@@ -409,6 +426,42 @@ def _start(spec: Spec, timeout: float) -> Running:
                 return RunningVolume(spec=spec)
             case Container():
                 return _start_container(engine, spec, timeout)
+
+
+def start_shared(
+    spec: Container, *, run_id: str, owner_pid: int, timeout: float = 60.0
+) -> RunningContainer:
+    """Start ``spec`` for every pytest-xdist worker of the run ``run_id``.
+
+    Like ``start``, with the labels of ``shared_labels``. The caller does not stop the
+    container: the controller removes it with ``remove_run`` when the run ends (#19).
+
+    Raises:
+        NotReady: The container was not ready within ``timeout`` seconds. It is removed
+            before raising.
+        ImageNotFound: The image is missing and ``pull`` is not ``"missing"``, or the pull failed.
+        DockerUnavailable: The Docker API cannot be reached.
+    """
+    with Engine() as engine:
+        return _start_container(engine, spec, timeout, shared_labels(run_id, owner_pid))
+
+
+def remove_run(run_id: str) -> int:
+    """Remove every container that ``start_shared`` started for the run ``run_id``.
+
+    Returns how many containers were found. One that is gone already is fine (#19).
+
+    Raises:
+        DockerUnavailable: The Docker API cannot be reached.
+    """
+    filters = json.dumps({"label": [LABEL, f"{LABEL_RUN}={run_id}"]})
+    with Engine() as engine:
+        found: list[dict[str, Any]] = engine.call(
+            "GET", "/containers/json", query={"all": "1", "filters": filters}
+        )
+        for item in found:
+            _remove_container(engine, str(item["Id"]))
+    return len(found)
 
 
 def _create_volume(engine: Engine, spec: Volume) -> None:
