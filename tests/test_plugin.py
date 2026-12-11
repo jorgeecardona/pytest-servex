@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 
-from pytest_servex import lifecycle
+from pytest_servex import lifecycle, postgres, running
 from pytest_servex._engine import Engine
+from pytest_servex.postgres import PostgresServer
 from tests.docker_available import needs_docker
 
 pytestmark = needs_docker
@@ -262,3 +263,40 @@ def test_postgres_settings_fixture_reaches_the_server(pytester: pytest.Pytester)
     pytester.makeconftest(SETTINGS_CONFTEST)
     pytester.makepyfile(test_inner=INNER_SETTINGS)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#18)
+
+
+def _statements_of(conn: Any, name: str) -> list[str]:
+    found = conn.execute(
+        "SELECT query FROM pg_stat_statements WHERE query LIKE %s", (f'CREATE DATABASE "{name}"%',)
+    ).fetchall()
+    return [row[0] for row in found]
+
+
+def test_clone_copies_the_template_with_file_copy_on_postgres_17() -> None:
+    import psycopg
+
+    # pg_stat_statements records the statement the server ran, so the test reads the
+    # STRATEGY clause from the server and not from the code under test (#20).
+    service = postgres.with_settings(
+        postgres.POSTGRES, {"shared_preload_libraries": "pg_stat_statements"}
+    )
+    with running(service) as started:
+        server = PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))
+        template = postgres.create_empty(server, "tpl")
+        with psycopg.connect(template.url, autocommit=True) as conn:
+            conn.execute("CREATE TABLE item (id int)")
+            conn.execute("INSERT INTO item VALUES (1), (2)")
+        with psycopg.connect(server.url, autocommit=True) as conn:
+            conn.execute("CREATE EXTENSION pg_stat_statements")
+        copy = postgres.clone(server, "tpl", "copy_default")
+        logged = postgres.clone(server, "tpl", "copy_wal", strategy="WAL_LOG")
+        for database in (copy, logged):
+            with psycopg.connect(database.url) as conn:
+                assert conn.execute("SELECT count(*) FROM item").fetchone() == (2,)
+        with psycopg.connect(server.url) as conn:
+            assert _statements_of(conn, "copy_default") == [
+                'CREATE DATABASE "copy_default" TEMPLATE "tpl" STRATEGY = FILE_COPY'
+            ]
+            assert _statements_of(conn, "copy_wal") == [
+                'CREATE DATABASE "copy_wal" TEMPLATE "tpl" STRATEGY = WAL_LOG'
+            ]

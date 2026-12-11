@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Python 3.14 and 3.15 are tested and supported.
+- `servex_postgres` and every `servex_postgres_clean` reset copy the template with
+  `STRATEGY = FILE_COPY` on Postgres 15 or newer. Older servers get the same statement as
+  before. `postgres.clone(..., strategy="WAL_LOG")` asks for the Postgres default instead (#20).
 
 ### Fixed
 

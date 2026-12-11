@@ -16,7 +16,7 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from pytest_servex.errors import ServexError
@@ -36,6 +36,9 @@ _LEADING_NUMBER = re.compile(r"(\d+)")
 
 PORT = 5432
 FIRST_MAJOR_WITH_NEW_DATA_PATH = 18
+FIRST_VERSION_NUM_WITH_STRATEGY = 150000
+
+CloneStrategy = Literal["FILE_COPY", "WAL_LOG"]
 
 
 def require_psycopg() -> None:
@@ -165,11 +168,40 @@ def create_empty(server: PostgresServer, name: str) -> PostgresDatabase:
     return PostgresDatabase(name=name, url=server.database_url(name))
 
 
-def clone(server: PostgresServer, template: str, name: str) -> PostgresDatabase:
+def clone_strategy(
+    server_version_num: int, strategy: CloneStrategy | None = None
+) -> CloneStrategy | None:
+    """Return the ``STRATEGY`` to clone with on this server, or None for no ``STRATEGY`` clause.
+
+    ``server_version_num`` is the server's own setting: 170012 for Postgres 17.12. Postgres 15
+    added the clause and made ``WAL_LOG`` its default. ``FILE_COPY`` copies the template's files
+    and was the only way before 15. With ``strategy`` None, a server of 15 or newer gets
+    ``FILE_COPY``. A server older than 15 always gets None: the keyword is a syntax error
+    there (#20).
+    """
+    if server_version_num < FIRST_VERSION_NUM_WITH_STRATEGY:
+        return None
+    return strategy or "FILE_COPY"
+
+
+def clone(
+    server: PostgresServer,
+    template: str,
+    name: str,
+    *,
+    strategy: CloneStrategy | None = None,
+) -> PostgresDatabase:
     """Create (or recreate) database ``name`` as a copy of database ``template``.
 
     Postgres refuses to copy a template that has open connections, so close every
     connection to the template before calling this.
+
+    Args:
+        server: The server that holds ``template``.
+        template: The database to copy.
+        name: The database to create. An existing one is dropped first.
+        strategy: ``"FILE_COPY"`` or ``"WAL_LOG"``. None means ``FILE_COPY`` on Postgres 15 or
+            newer. Not used on an older server, which has one way to copy (#20).
     """
     check_identifier(template)
     check_identifier(name)
@@ -178,12 +210,16 @@ def clone(server: PostgresServer, template: str, name: str) -> PostgresDatabase:
     from psycopg import sql
 
     with psycopg.connect(server.url, autocommit=True) as conn:
+        row = conn.execute("SHOW server_version_num").fetchone()
+        chosen = clone_strategy(int(row[0]) if row else 0, strategy)
         _terminate_and_drop(conn, name)
-        conn.execute(
-            sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
-                sql.Identifier(name), sql.Identifier(template)
-            )
+        statement = sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+            sql.Identifier(name), sql.Identifier(template)
         )
+        if chosen is not None:
+            # A literal from CloneStrategy, never user text.
+            statement += sql.SQL(" STRATEGY = " + chosen)
+        conn.execute(statement)
     return PostgresDatabase(name=name, url=server.database_url(name))
 
 

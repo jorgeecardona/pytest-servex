@@ -339,6 +339,23 @@ def test_image_env_pulls_an_image_that_is_not_local(monkeypatch: pytest.MonkeyPa
     ]
 
 
+@pytest.mark.parametrize(
+    ("version_num", "strategy", "expected"),
+    [
+        (170012, None, "FILE_COPY"),
+        (150000, None, "FILE_COPY"),
+        (150000, "WAL_LOG", "WAL_LOG"),
+        (140019, None, None),  # the keyword is a syntax error before Postgres 15 (#20)
+        (140019, "FILE_COPY", None),
+        (0, None, None),
+    ],
+)
+def test_clone_strategy_follows_the_server_version(
+    version_num: int, strategy: postgres.CloneStrategy | None, expected: str | None
+) -> None:
+    assert postgres.clone_strategy(version_num, strategy) == expected
+
+
 def test_sqlalchemy_url() -> None:
     database = PostgresDatabase(name="d", url="postgresql://u:p@h:1/d")
     assert database.sqlalchemy_url() == "postgresql+psycopg://u:p@h:1/d"

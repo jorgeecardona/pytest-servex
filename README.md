@@ -206,7 +206,10 @@ def servex_postgres_service(servex_postgres_service):
    function on it, once.
 3. `servex_postgres` copies the template into one database per worker
    (`CREATE DATABASE servex_f0 TEMPLATE servex_template`). This copies files, so it takes
-   milliseconds instead of a migration run.
+   milliseconds instead of a migration run. On Postgres 15 or newer the statement ends with
+   `STRATEGY = FILE_COPY`. One measurement: 185 ms against 435 ms for the Postgres default
+   (`WAL_LOG`) on a 194 MB template, and no difference on an empty one (Postgres 17.12, tmpfs,
+   `fsync` off, one machine, 2026-12-11).
 
 Under [pytest-parallex](https://pypi.org/project/pytest-parallex/) steps 1 and 2 run once in
 the controller, before the fork. Under pytest-xdist each worker runs its own session, so each
