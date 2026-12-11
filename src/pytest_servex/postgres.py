@@ -11,10 +11,11 @@ with no libpq. That must not break a run that uses no Postgres (#12).
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import re
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -41,6 +42,13 @@ FIRST_MAJOR_WITH_NEW_DATA_PATH = 18
 FIRST_VERSION_NUM_WITH_STRATEGY = 150000
 
 CloneStrategy = Literal["FILE_COPY", "WAL_LOG"]
+
+TEMPLATE_COMPLETE = "pytest-servex: template complete"
+"""The comment on a keyed template database whose prepare function ended with no error (#26)."""
+
+KEY_MAX_LENGTH = 32
+_KEY = re.compile(rf"[a-z0-9_]{{1,{KEY_MAX_LENGTH}}}")
+HASH_LENGTH = 16
 
 
 def require_psycopg() -> None:
@@ -331,6 +339,128 @@ def load_sql(url: str, files: Iterable[Path]) -> None:
                 conn.execute(text)
         except psycopg.Error as err:
             raise ServexError(f"the SQL file {path} failed: {err}") from err
+
+
+def keyed_template_name(name: str, key: str) -> str:
+    """Return the name of the template database for ``key``: ``name``, ``_`` and ``key`` (#26).
+
+    Raises:
+        ValueError: ``key`` is empty, longer than 32 characters or has a character outside
+            ``[a-z0-9_]``, or the whole name is longer than 63 characters.
+    """
+    if not _KEY.fullmatch(key):
+        raise ValueError(
+            f"not a safe template key: {key!r} (use [a-z0-9_], 1 to {KEY_MAX_LENGTH} characters)"
+        )
+    return check_identifier(f"{name}_{key}")
+
+
+def _files_under(path: Path) -> list[tuple[str, Path]]:
+    """Return ``(name, file)`` for ``path``, or for each file below it when it is a folder."""
+    if not path.is_dir():
+        return [(path.name, path)]
+    return sorted(
+        (found.relative_to(path).as_posix(), found)
+        for found in path.rglob("*")
+        # Python writes __pycache__ when it imports a migration. It is not a migration.
+        if found.is_file() and "__pycache__" not in found.relative_to(path).parts
+    )
+
+
+def hash_files(paths: Iterable[Path]) -> str:
+    """Return a template key made from the content of ``paths``: 16 hex characters.
+
+    Use it as the value of ``servex_postgres_template_key``, with the files that decide what
+    is in the template (the migrations folder, ``schema.sql``). The key changes when a file
+    changes, is added, is removed or is renamed.
+
+    - A folder counts every file below it, by its path inside the folder. ``__pycache__``
+      folders are skipped.
+    - A file counts by its file name and its content. The folder it is in does not count,
+      so two checkouts of one repo give the same key.
+    - The order of ``paths`` counts.
+
+    Raises:
+        ServexError: A path does not exist or cannot be read (#26).
+    """
+    digest = hashlib.sha256()
+    for path in paths:
+        try:
+            if not path.exists():
+                raise FileNotFoundError(f"{path} does not exist")
+            for name, file in _files_under(path):
+                content = file.read_bytes()
+                # Lengths first, so two files never hash like one file with both contents.
+                digest.update(f"{len(name.encode())} {len(content)} ".encode())
+                digest.update(name.encode())
+                digest.update(content)
+        except OSError as err:
+            raise ServexError(f"cannot hash {path} for the template key: {err}") from err
+    return digest.hexdigest()[:HASH_LENGTH]
+
+
+def _lock_number(name: str) -> int:
+    """Return the advisory lock number for a template name: a signed 64-bit integer."""
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
+
+
+def template_is_complete(server: PostgresServer, name: str) -> bool:
+    """True when database ``name`` exists and carries the ``TEMPLATE_COMPLETE`` comment (#26)."""
+    check_identifier(name)
+    require_psycopg()
+    import psycopg
+
+    with psycopg.connect(server.url, autocommit=True) as conn:
+        return _is_complete(conn, name)
+
+
+def _is_complete(conn: psycopg.Connection[Any], name: str) -> bool:
+    row = conn.execute(
+        "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s",
+        (name,),
+    ).fetchone()
+    return row is not None and row[0] == TEMPLATE_COMPLETE
+
+
+def ensure_template(
+    server: PostgresServer, name: str, prepare: Callable[[str], None] | None
+) -> bool:
+    """Build the template database ``name`` unless a complete one exists. True when built.
+
+    A complete template is one with the ``TEMPLATE_COMPLETE`` comment. The comment is set
+    after ``prepare`` returns, so a ``prepare`` that raised, or a run that was killed, leaves
+    a database with no comment. That one is dropped and built again here.
+
+    The check and the build run under a Postgres advisory lock on the template name. Two
+    pytest sessions that start at the same time on one server build the template once: the
+    second waits, then finds it complete. The lock ends with its connection, so a killed
+    session does not keep it (#26).
+
+    Args:
+        server: The server to build on.
+        name: The database name, for example from ``keyed_template_name``.
+        prepare: Called with the template's URL after the database is created. None leaves
+            it empty.
+    """
+    check_identifier(name)
+    require_psycopg()
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(server.url, autocommit=True) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (_lock_number(name),))
+        if _is_complete(conn, name):
+            return False
+        _terminate_and_drop(conn, name)
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        if prepare is not None:
+            prepare(server.database_url(name))
+        conn.execute(
+            sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+                sql.Identifier(name), sql.Literal(TEMPLATE_COMPLETE)
+            )
+        )
+    return True
 
 
 def worker_database_name(prefix: str, worker_id: str) -> str:

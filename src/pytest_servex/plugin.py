@@ -3,7 +3,8 @@
 Fixture graph::
 
     servex_postgres_server   (session, once per run: container or SERVEX_POSTGRES_URL)
-      -> servex_postgres_template  (session, once per run: runs servex_postgres_prepare)
+      -> servex_postgres_template  (session, once per run: runs servex_postgres_prepare,
+                                    or finds the template of servex_postgres_template_key)
         -> servex_postgres  (session, once per worker: needs worker_id)
         -> servex_postgres_factory  (session, once per worker: more databases by name)
 
@@ -448,6 +449,29 @@ def servex_postgres_template_name() -> str:
 
 
 @pytest.fixture(scope="session")
+def servex_postgres_template_key() -> str | None:
+    """Override this to keep the template database between runs. The default is None.
+
+    Return a string that changes when the content of the template must change, for example
+    ``postgres.hash_files([Path("migrations")])``. The template is then named
+    ``servex_template_<key>``. A run that finds it complete copies it and does not call
+    ``servex_postgres_prepare``.
+
+    This saves time only on a server that outlives the run (``SERVEX_POSTGRES_URL``). A
+    container is new in every run, so its template is built in every run.
+
+    - None: the template is ``servex_template``, dropped and built in every run.
+    - Use ``[a-z0-9_]``, 1 to 32 characters.
+    - The key must cover everything the prepare function reads: migrations, seed files,
+      and the files of ``servex_postgres_load``. A change the key does not cover is not
+      applied.
+    - A template whose prepare function failed is dropped and built again by the next run.
+    - A template of an old key is not dropped. Drop it yourself (#26).
+    """
+    return None
+
+
+@pytest.fixture(scope="session")
 def servex_postgres_worker_prefix() -> str:
     """The first part of every worker database name. Override it to use another one.
 
@@ -462,6 +486,7 @@ def servex_postgres_template(
     servex_postgres_server: PostgresServer,
     servex_postgres_prepare: Prepare | None,
     servex_postgres_template_name: str,
+    servex_postgres_template_key: str | None,
     pytestconfig: pytest.Config,
 ) -> str:
     """The name of the template database, built once per run.
@@ -469,12 +494,23 @@ def servex_postgres_template(
     Under pytest-xdist one worker builds it and runs ``servex_postgres_prepare``. The
     others wait for it. That holds with ``SERVEX_POSTGRES_URL`` too (#19).
 
+    With ``servex_postgres_template_key`` set, the name is ``servex_template_<key>``. A
+    complete template with that name is used as it is, and ``servex_postgres_prepare`` is
+    not called (#26).
+
     Raises:
+        ValueError: ``servex_postgres_template_key`` is not ``[a-z0-9_]``, 1 to 32 characters.
         ServexError: Under pytest-xdist: ``servex_postgres_prepare`` failed in another
             worker, or the lock was not free within ``SERVEX_LOCK_TIMEOUT``.
     """
 
     def build() -> str:
+        if servex_postgres_template_key is not None:
+            name = postgres.keyed_template_name(
+                servex_postgres_template_name, servex_postgres_template_key
+            )
+            postgres.ensure_template(servex_postgres_server, name, servex_postgres_prepare)
+            return name
         template = postgres.create_empty(servex_postgres_server, servex_postgres_template_name)
         if servex_postgres_prepare is not None:
             servex_postgres_prepare(template.url)

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `servex_postgres_template_key` fixture: return a key and the template database is kept as
+  `servex_template_<key>`. The next run on the same server (`SERVEX_POSTGRES_URL`) copies it
+  and does not run the prepare function. `postgres.hash_files([Path("migrations")])` makes a
+  key from file contents. A template whose prepare function failed is built again (#26).
 - pytest-xdist: all workers share one Postgres container, one template and one Valkey
   container. The prepare function runs once per run, not once per worker. The controller
   removes the containers when the run ends. `SERVEX_LOCK_TIMEOUT` (default `10m`) sets how

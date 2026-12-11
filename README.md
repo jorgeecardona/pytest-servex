@@ -106,6 +106,41 @@ def servex_postgres_prepare(servex_postgres_prepare):
     return prepare
 ```
 
+### Keep the template between runs
+
+On a Postgres server that outlives the run (`SERVEX_POSTGRES_URL`), the prepare function runs
+at every pytest start. To run it only when the migrations change, override
+`servex_postgres_template_key` in `conftest.py`:
+
+```python
+from pathlib import Path
+
+import pytest
+
+from pytest_servex import postgres
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_template_key():
+    return postgres.hash_files([Path("migrations"), Path("sql/seed.sql")])
+```
+
+- The template is named `servex_template_<key>`. A run that finds it complete copies it and
+  does not call the prepare function.
+- `postgres.hash_files` returns 16 hex characters from the content of the files. A folder
+  counts every file below it. The key changes when a file changes, is added, is removed or is
+  renamed.
+- The key can be any string of `[a-z0-9_]`, 1 to 32 characters. It must cover everything the
+  prepare function reads. A change the key does not cover is not applied.
+- A template is complete when the prepare function returned with no error. Only then it gets
+  the comment `pytest-servex: template complete` (`COMMENT ON DATABASE`). A template with no
+  comment is dropped and built again.
+- Two pytest sessions that start at the same time build it once. The second waits on a Postgres
+  advisory lock.
+- The template of an old key stays on the server. List them with `psql -l` and remove one with
+  `DROP DATABASE servex_template_<key>`.
+- With a container the key saves nothing: the container is new in every run.
+
 ### A clean database for every test
 
 `servex_postgres` keeps rows from earlier tests on the same worker. Request
@@ -324,7 +359,8 @@ def servex_postgres_service(servex_postgres_service):
 1. `servex_postgres_server` starts one Postgres container for the run, with `fsync` off and
    data on tmpfs.
 2. `servex_postgres_template` creates the database `servex_template` and runs your prepare
-   function on it, once.
+   function on it, once. With `servex_postgres_template_key` it uses `servex_template_<key>`
+   and skips both when that database is complete.
 3. `servex_postgres` copies the template into one database per worker
    (`CREATE DATABASE servex_f0 TEMPLATE servex_template`). This copies files, so it takes
    milliseconds instead of a migration run. On Postgres 15 or newer the statement ends with
@@ -593,6 +629,8 @@ implementations.
 - `servex_postgres`: one Postgres database per worker, cloned from a template in milliseconds.
 - `servex_postgres_clean`: a fresh copy of the template before each test (faster than
   TRUNCATE in one measurement of 66 tables).
+- `servex_postgres_template_key`: keep the migrated template on a long-lived server, and run
+  the migrations only when their files change.
 - `servex_postgres_factory`: more databases per worker, by name, copied from any template.
 - `servex_valkey`: one Valkey or Redis database number per worker, flushed on start and end.
 - `servex_valkey_clean`: the same database, flushed before each test.
