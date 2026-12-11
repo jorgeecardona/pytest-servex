@@ -16,6 +16,7 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -299,6 +300,37 @@ def drop(server: PostgresServer, name: str) -> None:
 
     with psycopg.connect(server.url, autocommit=True) as conn:
         _terminate_and_drop(conn, name)
+
+
+def load_sql(url: str, files: Iterable[Path]) -> None:
+    """Run each SQL file on the database at ``url``, in the order given.
+
+    Each file runs on its own connection, in one transaction: a file that fails leaves
+    nothing of itself behind. A file may hold many statements. The text goes to the server
+    as it is, so psql commands (lines that start with a backslash) and the data lines of
+    ``COPY ... FROM stdin`` do not work: dump with ``pg_dump --inserts``. A statement that
+    cannot run in a transaction (``CREATE DATABASE``, ``VACUUM``) fails too. Every
+    connection is closed on return, so the database can be copied as a template (#28).
+
+    Raises:
+        ServexError: A file cannot be read, or the server refused a statement. The message
+            names the file.
+    """
+    require_psycopg()
+    import psycopg
+
+    for path in files:
+        try:
+            text = path.read_bytes()
+        except OSError as err:
+            raise ServexError(f"cannot read the SQL file {path}: {err}") from err
+        if not text.strip():
+            continue  # the server has no answer for an empty query
+        try:
+            with psycopg.connect(url) as conn:
+                conn.execute(text)
+        except psycopg.Error as err:
+            raise ServexError(f"the SQL file {path} failed: {err}") from err
 
 
 def worker_database_name(prefix: str, worker_id: str) -> str:

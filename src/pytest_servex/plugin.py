@@ -19,6 +19,7 @@ import signal
 import threading
 from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from types import FrameType
 from typing import Any, Protocol
 
@@ -71,6 +72,7 @@ class _Made:
 
 ENV_MISSING = "SERVEX_MISSING"
 OPTION_MISSING = "servex_missing"
+INI_LOAD = "servex_postgres_load"
 MISSING_CHOICES = ("error", "skip")
 MARKER = "servex"
 # Every test that reaches Docker through a built-in fixture requests one of these, directly
@@ -86,7 +88,14 @@ MARKED_FIXTURES = frozenset(
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Add ``--servex-missing``."""
+    """Add ``--servex-missing`` and the ini option ``servex_postgres_load``."""
+    parser.addini(
+        INI_LOAD,
+        type="args",
+        default=[],
+        help="SQL files to run on the Postgres template database, in order. "
+        "A relative path starts at the rootdir.",
+    )
     parser.getgroup("servex").addoption(
         "--servex-missing",
         dest=OPTION_MISSING,
@@ -278,16 +287,47 @@ def servex_postgres_server(servex_postgres_service: Container) -> Iterator[Postg
         yield PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))
 
 
+def load_files(config: pytest.Config) -> tuple[Path, ...]:
+    """Return the SQL files of the ini option ``servex_postgres_load``, as absolute paths.
+
+    A relative path starts at the rootdir. The order of the option is kept (#28).
+
+    Raises:
+        ServexError: A path is not a file. Raised here, before a statement runs.
+    """
+    names: list[str] = config.getini(INI_LOAD)
+    files = tuple(config.rootpath / name for name in names)
+    for path in files:
+        if not path.is_file():
+            raise ServexError(f"{INI_LOAD}: {path} is not a file")
+    return files
+
+
 @pytest.fixture(scope="session")
-def servex_postgres_prepare() -> Prepare | None:
+def servex_postgres_prepare(pytestconfig: pytest.Config) -> Prepare | None:
     """Override this to fill the template database: run migrations, insert seed rows.
 
     Return a function that takes the template's URL. It runs once per run, before any
     worker database is cloned. Close every connection it opens: Postgres refuses to copy a
-    template with open connections. The default returns None, which leaves the template
-    empty.
+    template with open connections.
+
+    The default returns None, which leaves the template empty. With the ini option
+    ``servex_postgres_load`` set, the default returns a function that runs those SQL files
+    in order (see ``postgres.load_sql``). An override replaces the default, so the files
+    then run only if the override takes ``servex_postgres_prepare`` as an argument and
+    calls it (#28).
+
+    Raises:
+        ServexError: A path in ``servex_postgres_load`` is not a file.
     """
-    return None
+    files = load_files(pytestconfig)
+    if not files:
+        return None
+
+    def prepare(url: str) -> None:
+        postgres.load_sql(url, files)
+
+    return prepare
 
 
 @pytest.fixture(scope="session")

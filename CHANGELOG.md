@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Ini option `servex_postgres_load = schema.sql seed.sql` runs SQL files on the template
+  database, in order, with no `servex_postgres_prepare` override. An override still replaces
+  it (#28).
 - `servex_postgres_factory` fixture: `make("analytics")` gives this worker one more database,
   `servex_<worker>_analytics`, copied from the run's template or from the database named in
   `template=`. It is dropped when the worker ends. The fixtures

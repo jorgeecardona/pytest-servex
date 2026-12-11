@@ -75,6 +75,37 @@ def servex_postgres_prepare():
     return prepare
 ```
 
+### Load SQL files
+
+With a `schema.sql` you need no prepare function. Name the files in the pytest configuration,
+for example in `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
+servex_postgres_load = "sql/schema.sql sql/seed.sql"
+```
+
+- The files run on the template, in the order given, once per run.
+- A relative path starts at the pytest rootdir.
+- Each file runs in one transaction. A file that fails raises a `ServexError` that names it.
+- The text goes to the server as it is. psql commands (`\connect`, `\copy`) and `COPY ... FROM
+  stdin` data do not work: dump with `pg_dump --inserts`.
+- An override of `servex_postgres_prepare` replaces the option. To run both, take the default
+  as an argument and call it:
+
+```python
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_prepare(servex_postgres_prepare):
+    def prepare(url: str) -> None:
+        servex_postgres_prepare(url)  # the SQL files
+        ...  # then your own steps
+
+    return prepare
+```
+
 ### A clean database for every test
 
 `servex_postgres` keeps rows from earlier tests on the same worker. Request
@@ -352,6 +383,8 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
   (`redis://[:password@]host:port`). An external server has 16 databases by default, so at most
   16 workers.
 - `SERVEX_VALKEY_IMAGE`: the image to start. Default `valkey/valkey:8-alpine`.
+- `servex_postgres_load` (ini option, not a variable): SQL files to run on the template. See
+  [Load SQL files](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#load-sql-files).
 - `DOCKER_HOST`: the Docker API, `unix://` or `tcp://`. Podman's Docker-compatible socket is
   meant to work but is not tested yet.
 - `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_TLS`: TLS for a `tcp://` host. See

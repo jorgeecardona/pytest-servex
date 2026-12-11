@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from pytest_servex import lifecycle, postgres, running
+from pytest_servex import ServexError, lifecycle, postgres, running
 from pytest_servex._engine import Engine
 from pytest_servex.postgres import PostgresServer
 from tests.docker_available import needs_docker
@@ -447,3 +447,113 @@ def test_factory_names_differ_per_parallex_worker(
     result = pytester.runpytest_subprocess("--parallel=fork", "--parallel-workers=2")
     result.assert_outcomes(passed=4)
     assert set(log.read_text().split()) <= {"servex_f0_analytics", "servex_f1_analytics"}  # (#22)
+
+
+SCHEMA_SQL = """
+CREATE TABLE item (id int PRIMARY KEY, label text);
+CREATE INDEX item_label ON item (label);
+"""
+
+SEED_SQL = """
+INSERT INTO item VALUES (1, '100% of a; b');
+INSERT INTO item VALUES (2, 'two');
+"""
+
+INNER_LOAD = """
+import psycopg
+
+
+def test_files_ran_in_order(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        found = conn.execute("SELECT id, label FROM item ORDER BY id").fetchall()
+    assert found == [(1, "100% of a; b"), (2, "two")]
+"""
+
+
+def _load_ini(pytester: pytest.Pytester, files: str) -> None:
+    pytester.makeini(f"[pytest]\nservex_postgres_load = {files}\n")
+
+
+def test_load_option_runs_the_sql_files_in_order(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # seed.sql needs the table of schema.sql, so a wrong order fails. The clone then proves
+    # that every connection to the template was closed (#28).
+    sql = pytester.mkdir("sql")
+    (sql / "schema.sql").write_text(SCHEMA_SQL)
+    (sql / "seed.sql").write_text(SEED_SQL)
+    (sql / "empty.sql").write_text("\n")
+    _load_ini(pytester, "sql/schema.sql sql/empty.sql sql/seed.sql")
+    tests = pytester.mkdir("tests")
+    (tests / "test_inner.py").write_text(INNER_LOAD)
+    # Run from a subdirectory: the paths start at the rootdir, not at the current directory.
+    monkeypatch.chdir(tests)
+    result = pytester.runpytest_subprocess("-p", "no:parallex", "test_inner.py")
+    result.assert_outcomes(passed=1)
+
+
+INNER_ANY = """
+def test_any(servex_postgres):
+    pass
+"""
+
+
+def test_a_failing_sql_file_is_named_and_rolled_back(pytester: pytest.Pytester) -> None:
+    import psycopg
+
+    good = pytester.path / "good.sql"
+    good.write_text("CREATE TABLE kept (id int);")
+    bad = pytester.path / "bad.sql"
+    bad.write_text("CREATE TABLE half (id int);\nSELECT * FROM no_such_table;")
+    with running(postgres.POSTGRES) as started:
+        server = PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))
+        template = postgres.create_empty(server, "tpl")
+        with pytest.raises(ServexError, match="no_such_table") as raised:
+            postgres.load_sql(template.url, [good, bad])
+        assert str(bad) in str(raised.value)
+        with psycopg.connect(template.url) as conn:
+            tables = conn.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+            ).fetchall()
+        assert tables == [("kept",)]  # good.sql is committed, bad.sql left nothing
+        postgres.clone(server, "tpl", "copy")  # no connection to the template is left open
+
+
+def test_a_missing_sql_file_is_an_error_that_names_it(pytester: pytest.Pytester) -> None:
+    _load_ini(pytester, "nowhere.sql")
+    pytester.makepyfile(test_inner=INNER_ANY)
+    result = pytester.runpytest_subprocess("-p", "no:parallex")
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines(["*ServexError: servex_postgres_load: *nowhere.sql is not a file"])
+
+
+LOAD_OVERRIDE_CONFTEST = """
+import psycopg
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_prepare():
+    def prepare(url):
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("CREATE TABLE from_override (id int)")
+    return prepare
+"""
+
+INNER_LOAD_OVERRIDE = """
+import psycopg
+
+
+def test_only_the_override_ran(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        found = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        assert found.fetchall() == [("from_override",)]
+"""
+
+
+def test_a_prepare_override_wins_over_the_load_option(pytester: pytest.Pytester) -> None:
+    (pytester.path / "schema.sql").write_text(SCHEMA_SQL)
+    _load_ini(pytester, "schema.sql")
+    pytester.makeconftest(LOAD_OVERRIDE_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_LOAD_OVERRIDE)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#28)
