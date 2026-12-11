@@ -17,7 +17,7 @@ import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from pytest_servex.errors import ServexError
 from pytest_servex.spec import Container, Endpoint, RunningContainer, SettingValue, Tmpfs
@@ -123,6 +123,33 @@ def check_identifier(name: str) -> str:
 
 
 @dataclass(frozen=True)
+class UrlFields:
+    """The host, port, user and password of a Postgres URL, as separate values."""
+
+    host: str
+    port: int
+    user: str
+    password: str
+
+
+def url_fields(url: str) -> UrlFields:
+    """Return the host, port, user and password in ``url``.
+
+    For settings that take separate fields and no URL (Django ``DATABASES``, keyword
+    arguments of asyncpg). User, password and host are percent-decoded: ``p%40ss`` gives
+    ``p@ss``. A missing part gives an empty string, and a missing port gives 5432. Only the
+    part before the path is read: ``?host=`` and ``?port=`` in the query are not (#23).
+    """
+    parts = urlsplit(url)
+    return UrlFields(
+        host=unquote(parts.hostname or ""),
+        port=parts.port or PORT,
+        user=unquote(parts.username or ""),
+        password=unquote(parts.password or ""),
+    )
+
+
+@dataclass(frozen=True)
 class PostgresServer:
     """A Postgres server for this run, as a URL to its admin (``postgres``) database.
 
@@ -135,6 +162,26 @@ class PostgresServer:
         """Return the URL of ``database`` on this server."""
         return with_database(self.url, database)
 
+    @property
+    def host(self) -> str:
+        """The host name in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).host
+
+    @property
+    def port(self) -> int:
+        """The port in ``url``. 5432 when the URL has none (#23)."""
+        return url_fields(self.url).port
+
+    @property
+    def user(self) -> str:
+        """The user name in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).user
+
+    @property
+    def password(self) -> str:
+        """The password in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).password
+
 
 @dataclass(frozen=True)
 class PostgresDatabase:
@@ -146,6 +193,26 @@ class PostgresDatabase:
     def sqlalchemy_url(self, driver: str = "psycopg") -> str:
         """Return ``url`` with a SQLAlchemy driver in the scheme (``postgresql+psycopg://``)."""
         return re.sub(r"^postgres(ql)?://", f"postgresql+{driver}://", self.url)
+
+    @property
+    def host(self) -> str:
+        """The host name in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).host
+
+    @property
+    def port(self) -> int:
+        """The port in ``url``. 5432 when the URL has none (#23)."""
+        return url_fields(self.url).port
+
+    @property
+    def user(self) -> str:
+        """The user name in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).user
+
+    @property
+    def password(self) -> str:
+        """The password in ``url``, percent-decoded. Empty when the URL has none (#23)."""
+        return url_fields(self.url).password
 
 
 def _terminate_and_drop(conn: psycopg.Connection[Any], name: str) -> None:

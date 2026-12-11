@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `host`, `port`, `user` and `password` on `servex_postgres` and `servex_postgres_server`, read
+  from the URL, for settings that take separate fields. The README has a Django recipe (#23).
 - Marker `servex` on every test that uses a servex fixture, so `pytest -m "not servex"` runs
   the tests that need no container. `SERVEX_MISSING=skip` (or `--servex-missing=skip`) skips a
   test whose setup cannot reach Docker. The default is still an error (#21).

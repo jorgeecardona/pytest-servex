@@ -95,6 +95,55 @@ create engines inside the test or use `pool_pre_ping=True`.
 One measurement: 175 ms for a reset against 369 ms for one `TRUNCATE` of the same 66 tables
 (`postgres:17-alpine`, a loaded machine, 2026-11-16).
 
+### Host, port, user and password
+
+`servex_postgres` and `servex_postgres_server` have a `url`. For settings that take separate
+fields, both also have `host`, `port`, `user` and `password`, read from the URL and
+percent-decoded. The example uses asyncpg (`pip install asyncpg`):
+
+```python
+import asyncpg
+
+
+async def test_query(servex_postgres):
+    conn = await asyncpg.connect(
+        host=servex_postgres.host,
+        port=servex_postgres.port,
+        user=servex_postgres.user,
+        password=servex_postgres.password,
+        database=servex_postgres.name,
+    )
+```
+
+### Django
+
+With [pytest-django](https://pypi.org/project/pytest-django/), point `DATABASES` at
+`servex_postgres_server`. Override `django_db_modify_db_settings` in `conftest.py`:
+
+```python
+import pytest
+
+
+@pytest.fixture(scope="session")
+def django_db_modify_db_settings(
+    servex_postgres_server, django_db_modify_db_settings_parallel_suffix
+):
+    from django.conf import settings
+
+    settings.DATABASES["default"].update(
+        HOST=servex_postgres_server.host,
+        PORT=servex_postgres_server.port,
+        USER=servex_postgres_server.user,
+        PASSWORD=servex_postgres_server.password,
+    )
+```
+
+- pytest-django creates the test database and runs the migrations itself: `test_<NAME>`.
+  Do not request `servex_postgres` here.
+- Under pytest-xdist it creates one database per worker: `test_<NAME>_gw0`, `test_<NAME>_gw1`.
+  Keep `django_db_modify_db_settings_parallel_suffix` in the arguments: it adds that suffix.
+- Checked with Django 6.1, pytest-django 4.14 and pytest-xdist 3.8 (2026-12-11).
+
 ## Valkey and Redis
 
 Request `servex_valkey`. Each worker gets its own database number, flushed when the worker

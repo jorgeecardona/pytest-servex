@@ -7,7 +7,7 @@ import pytest
 
 from pytest_servex import errors, lifecycle, postgres, valkey
 from pytest_servex._engine import DockerHost, demux_logs
-from pytest_servex.postgres import PostgresDatabase
+from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Bind, Container, Mount, Network, Tmpfs, Volume
 from tests.fake_engine import use_fake_engine
 
@@ -354,6 +354,28 @@ def test_clone_strategy_follows_the_server_version(
     version_num: int, strategy: postgres.CloneStrategy | None, expected: str | None
 ) -> None:
     assert postgres.clone_strategy(version_num, strategy) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgresql://servex:servex@127.0.0.1:32768/db", ("127.0.0.1", 32768, "servex", "servex")),
+        # Percent-encoded user and password are decoded (#23).
+        (
+            "postgresql://us%40er:p%40ss%2Fw%3Ard@db.test:5433/x",
+            ("db.test", 5433, "us@er", "p@ss/w:rd"),
+        ),
+        ("postgres://db.test/x", ("db.test", 5432, "", "")),
+        ("postgresql://user@[::1]:6000/x?sslmode=require", ("::1", 6000, "user", "")),
+        ("postgresql://%2Fvar%2Frun%2Fpostgresql/x", ("/var/run/postgresql", 5432, "", "")),
+        ("postgresql:///x", ("", 5432, "", "")),
+    ],
+)
+def test_host_port_user_password_come_from_the_url(
+    url: str, expected: tuple[str, int, str, str]
+) -> None:
+    for parsed in (PostgresDatabase(name="x", url=url), PostgresServer(url=url)):
+        assert (parsed.host, parsed.port, parsed.user, parsed.password) == expected
 
 
 def test_sqlalchemy_url() -> None:
