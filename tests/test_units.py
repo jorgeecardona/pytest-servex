@@ -442,3 +442,22 @@ def test_blank_server_args_change_nothing(args: str) -> None:
 def test_server_args_with_an_open_quote_raise_servex_error() -> None:
     with pytest.raises(errors.ServexError, match="SERVEX_POSTGRES_ARGS"):
         postgres.with_server_args(postgres.POSTGRES, "-c 'work_mem=8MB")
+
+
+def test_postgres_settings_become_c_flags() -> None:
+    service = postgres.with_settings(
+        postgres.POSTGRES, {"max_locks_per_transaction": 256, "fsync": True, "work_mem": "8MB"}
+    )
+    extra = service.command[len(postgres.POSTGRES.command) :]
+    assert extra == ("-c", "max_locks_per_transaction=256", "-c", "fsync=on", "-c", "work_mem=8MB")
+
+
+def test_valkey_settings_become_flags() -> None:
+    service = valkey.with_settings(valkey.VALKEY, {"maxmemory": "64mb", "appendonly": True})
+    extra = service.command[len(valkey.VALKEY.command) :]
+    assert extra == ("--maxmemory", "64mb", "--appendonly", "yes")
+
+
+def test_empty_settings_change_nothing() -> None:
+    assert postgres.with_settings(postgres.POSTGRES, {}) == postgres.POSTGRES
+    assert valkey.with_settings(valkey.VALKEY, {}) == valkey.VALKEY

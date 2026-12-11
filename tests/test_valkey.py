@@ -87,3 +87,32 @@ def test_password_is_not_in_error_messages() -> None:
         with pytest.raises(ServexError, match="AUTH") as caught:
             valkey.command(url, ("PING",))
     assert "wrong-secret" not in str(caught.value)
+
+
+VALKEY_SETTINGS_CONFTEST = """
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_valkey_settings():
+    return {"databases": 4}
+"""
+
+INNER_VALKEY_SETTINGS = """
+import pytest
+from pytest_servex import valkey
+from pytest_servex.errors import ServexError
+
+
+def test_settings_reach_the_server(servex_valkey):
+    # The default is 128 databases; the setting made it 4, so database 6 does not exist.
+    assert valkey.command(servex_valkey.url, ("SELECT", "3")) == ["+OK"]
+    with pytest.raises(ServexError):
+        valkey.command(servex_valkey.url, ("SELECT", "6"))
+"""
+
+
+def test_valkey_settings_fixture_reaches_the_server(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(VALKEY_SETTINGS_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_VALKEY_SETTINGS)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#18)

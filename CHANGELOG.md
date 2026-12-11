@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `servex_postgres_service` and `servex_valkey_service` fixtures return the container the
+  server starts from. Override one in `conftest.py` to change the server without copying the
+  server fixture (#18).
 - `SERVEX_POSTGRES_ARGS` adds Postgres server flags after the default ones, for example
   `-c max_locks_per_transaction=256` (#17).
 - `Network.unique("app")` and `Volume.unique("data")` give a name with a random suffix, so

@@ -14,7 +14,7 @@ container and one template serve every worker. ``servex_postgres`` requests
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 
 import pytest
@@ -22,6 +22,7 @@ import pytest
 from pytest_servex import _worker_id, postgres, valkey
 from pytest_servex.lifecycle import image_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
+from pytest_servex.spec import Container, SettingValue
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
 
 ENV_URL = "SERVEX_POSTGRES_URL"
@@ -49,17 +50,57 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(_worker_id, "servex-worker-id")
 
 
+Settings = Mapping[str, SettingValue]
+
+
 @pytest.fixture(scope="session")
-def servex_postgres_server() -> Iterator[PostgresServer]:
+def servex_postgres_settings() -> Settings:
+    """Postgres server settings to add to the container. Override it to set some.
+
+    A mapping of setting name to value, for example ``{"max_locks_per_transaction": 256}``.
+    Each entry becomes ``-c name=value``; ``True`` and ``False`` become ``on`` and ``off``.
+    The default is empty (#18).
+    """
+    return {}
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_service(servex_postgres_settings: Settings) -> Container:
+    """The container the run's Postgres server starts from. Override it to change the server.
+
+    The default is ``postgres.POSTGRES`` with ``SERVEX_POSTGRES_IMAGE`` and
+    ``SERVEX_POSTGRES_ARGS`` applied. The tmpfs path of the data directory follows the
+    image's ``PG_MAJOR``, so ``postgres:latest`` and ``pgvector/pgvector:pg18`` work (#8).
+    With ``SERVEX_POSTGRES_URL`` set no container starts and this value is not used.
+
+    To change one thing, override the fixture in ``conftest.py`` and start from the default::
+
+        @pytest.fixture(scope="session")
+        def servex_postgres_service(servex_postgres_service):
+            command = (*servex_postgres_service.command, "-c", "max_locks_per_transaction=256")
+            return replace(servex_postgres_service, command=command)
+
+    Request the default by naming the fixture as an argument of the override (#18).
+    """
+    service = postgres.POSTGRES
+    if os.environ.get(ENV_URL):
+        return service
+    if image := os.environ.get(ENV_IMAGE):
+        service = postgres.postgres_image(image, image_env(image))
+    service = postgres.with_settings(service, servex_postgres_settings)
+    if args := os.environ.get(ENV_ARGS):
+        service = postgres.with_server_args(service, args)
+    return service
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_server(servex_postgres_service: Container) -> Iterator[PostgresServer]:
     """The run's Postgres server.
 
     If ``SERVEX_POSTGRES_URL`` is set (for example in CI, with a Postgres service), that
     server is used and nothing is started. The URL must reach a database the user may
-    create databases from. Otherwise a container is started from ``SERVEX_POSTGRES_IMAGE``
-    (default ``postgres:17-alpine``) and removed at the end of the run. The tmpfs path of
-    the data directory follows the image's ``PG_MAJOR``, so ``postgres:latest`` and
-    ``pgvector/pgvector:pg18`` work (#8). ``SERVEX_POSTGRES_ARGS`` adds server flags after the
-    default ones, for example ``-c max_locks_per_transaction=256`` (#17).
+    create databases from. Otherwise a container is started from ``servex_postgres_service``
+    and removed at the end of the run.
 
     Raises:
         ServexError: psycopg cannot be imported. Raised before a container starts (#12).
@@ -68,13 +109,8 @@ def servex_postgres_server() -> Iterator[PostgresServer]:
     if url := os.environ.get(ENV_URL):
         yield PostgresServer(url=url)
         return
-    service = postgres.POSTGRES
-    if image := os.environ.get(ENV_IMAGE):
-        service = postgres.postgres_image(image, image_env(image))
-    if args := os.environ.get(ENV_ARGS):
-        service = postgres.with_server_args(service, args)
     remove_stale()
-    with running(service) as started:
+    with running(servex_postgres_service) as started:
         yield PostgresServer(url=postgres.admin_url(started.endpoint(postgres.PORT)))
 
 
@@ -140,23 +176,47 @@ def servex_postgres_clean(
 
 
 @pytest.fixture(scope="session")
-def servex_valkey_server() -> Iterator[ValkeyServer]:
+def servex_valkey_settings() -> Settings:
+    """Valkey or Redis server settings to add to the container. Override it to set some.
+
+    A mapping of setting name to value, for example ``{"maxmemory": "64mb"}``. Each entry
+    becomes ``--name value``; ``True`` and ``False`` become ``yes`` and ``no``. The default is
+    empty (#18).
+    """
+    return {}
+
+
+@pytest.fixture(scope="session")
+def servex_valkey_service(servex_valkey_settings: Settings) -> Container:
+    """The container the run's Valkey server starts from. Override it to change the server.
+
+    The default is ``valkey.VALKEY`` with ``SERVEX_VALKEY_IMAGE`` applied (default image
+    ``valkey/valkey:8-alpine``; a ``redis:`` image works too). With ``SERVEX_VALKEY_URL`` set
+    no container starts and this value is not used. Override it the way
+    ``servex_postgres_service`` is overridden (#18).
+    """
+    service = valkey.VALKEY
+    if os.environ.get(ENV_VALKEY_URL):
+        return service
+    if image := os.environ.get(ENV_VALKEY_IMAGE):
+        binary = "redis-server" if "redis" in image.rsplit("/", 1)[-1] else "valkey-server"
+        service = replace(service, image=image, command=(binary, *service.command[1:]))
+    return valkey.with_settings(service, servex_valkey_settings)
+
+
+@pytest.fixture(scope="session")
+def servex_valkey_server(servex_valkey_service: Container) -> Iterator[ValkeyServer]:
     """The run's Valkey server.
 
     If ``SERVEX_VALKEY_URL`` is set (``redis://[:password@]host:port``), that server is used
-    and nothing is started. Otherwise a container is started from ``SERVEX_VALKEY_IMAGE``
-    (default ``valkey/valkey:8-alpine``; a ``redis:`` image works too) and removed at the
-    end of the run.
+    and nothing is started. Otherwise a container is started from ``servex_valkey_service``
+    and removed at the end of the run.
     """
     if url := os.environ.get(ENV_VALKEY_URL):
         yield ValkeyServer(url=url)
         return
-    service = valkey.VALKEY
-    if image := os.environ.get(ENV_VALKEY_IMAGE):
-        binary = "redis-server" if "redis" in image.rsplit("/", 1)[-1] else "valkey-server"
-        service = replace(valkey.VALKEY, image=image, command=(binary, *valkey.VALKEY.command[1:]))
     remove_stale()
-    with running(service) as started:
+    with running(servex_valkey_service) as started:
         yield ValkeyServer(url=valkey.url_for(started.endpoint(valkey.PORT)))
 
 

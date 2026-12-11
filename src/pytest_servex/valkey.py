@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import re
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import BinaryIO
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from pytest_servex.errors import ServexError
-from pytest_servex.spec import Container, Endpoint, RunningContainer
+from pytest_servex.spec import Container, Endpoint, RunningContainer, SettingValue
 
 PORT = 6379
 DATABASES = 128
@@ -141,3 +142,21 @@ def claim(server: ValkeyServer, index: int) -> ValkeyDatabase:
     database = ValkeyDatabase(index=index, url=with_database(server.url, index))
     command(database.url, ("FLUSHDB",))
     return database
+
+
+def with_settings(service: Container, settings: Mapping[str, SettingValue]) -> Container:
+    """Return ``service`` with each setting added as ``--name value`` after its own flags.
+
+    ``True`` and ``False`` become ``yes`` and ``no``. The server uses the last value of a
+    repeated setting, so a name here replaces a default such as ``databases`` (#18).
+    """
+    flags = tuple(
+        flag for name, value in settings.items() for flag in (f"--{name}", _setting_value(value))
+    )
+    return replace(service, command=(*service.command, *flags))
+
+
+def _setting_value(value: SettingValue) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)

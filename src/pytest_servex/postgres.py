@@ -14,13 +14,13 @@ from __future__ import annotations
 import importlib
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from pytest_servex.errors import ServexError
-from pytest_servex.spec import Container, Endpoint, RunningContainer, Tmpfs
+from pytest_servex.spec import Container, Endpoint, RunningContainer, SettingValue, Tmpfs
 
 if TYPE_CHECKING:
     import psycopg
@@ -250,6 +250,26 @@ def with_server_args(service: Container, args: str) -> Container:
     except ValueError as error:
         raise ServexError(f"SERVEX_POSTGRES_ARGS is not valid: {error}") from error
     return replace(service, command=(*service.command, *extra))
+
+
+def with_settings(service: Container, settings: Mapping[str, SettingValue]) -> Container:
+    """Return ``service`` with each setting added as ``-c name=value`` after its own flags.
+
+    ``True`` and ``False`` become ``on`` and ``off``. Postgres uses the last value of a setting,
+    so a name here replaces a default of ``POSTGRES`` such as ``fsync`` (#18).
+    """
+    flags = tuple(
+        flag
+        for name, value in settings.items()
+        for flag in ("-c", f"{name}={_setting_value(value)}")
+    )
+    return replace(service, command=(*service.command, *flags))
+
+
+def _setting_value(value: SettingValue) -> str:
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
 
 
 def postgres_image(image: str, env: Iterable[str] = ()) -> Container:

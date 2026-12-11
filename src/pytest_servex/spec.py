@@ -13,6 +13,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, Self
 
+SettingValue = str | int | float | bool
+"""One value of a server setting. ``True`` and ``False`` are written as the server expects."""
+
 type Pull = Literal["missing", "always", "never"]
 
 

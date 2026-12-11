@@ -206,3 +206,59 @@ def test_server_args_reach_the_server(
     monkeypatch.setenv("SERVEX_POSTGRES_ARGS", "-c max_locks_per_transaction=256")
     pytester.makepyfile(test_inner=INNER_LOCKS)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#17)
+
+
+OVERRIDE_CONFTEST = """
+from dataclasses import replace
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_service(servex_postgres_service):
+    command = (*servex_postgres_service.command, "-c", "max_locks_per_transaction=321")
+    return replace(servex_postgres_service, command=command)
+"""
+
+INNER_OVERRIDE = """
+import psycopg
+
+
+def test_override_reaches_the_server(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        found = conn.execute("SHOW max_locks_per_transaction").fetchone()
+    assert found == ("321",)
+"""
+
+
+def test_postgres_service_can_be_overridden_in_a_conftest(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(OVERRIDE_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_OVERRIDE)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#18)
+
+
+SETTINGS_CONFTEST = """
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_settings():
+    return {"max_locks_per_transaction": 321, "log_checkpoints": True}
+"""
+
+INNER_SETTINGS = """
+import psycopg
+
+
+def test_settings_reach_the_server(servex_postgres):
+    with psycopg.connect(servex_postgres.url) as conn:
+        locks = conn.execute("SHOW max_locks_per_transaction").fetchone()
+        logged = conn.execute("SHOW log_checkpoints").fetchone()
+    assert (locks, logged) == (("321",), ("on",))
+"""
+
+
+def test_postgres_settings_fixture_reaches_the_server(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(SETTINGS_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_SETTINGS)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#18)

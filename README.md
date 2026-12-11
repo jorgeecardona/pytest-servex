@@ -159,6 +159,45 @@ The Postgres data directory is on tmpfs, and Docker empties tmpfs when a contain
 starts a new empty database and loses `ALTER SYSTEM` settings. To keep data across a restart, drop
 the tmpfs with `replace(POSTGRES, mounts=())`.
 
+## Change the server
+
+To set server settings, override `servex_postgres_settings` or `servex_valkey_settings` in
+`conftest.py`. Each returns a dict. Postgres writes `-c name=value`, Valkey writes
+`--name value`, and `True` and `False` become `on` and `off` (Postgres) or `yes` and `no`
+(Valkey):
+
+```python
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_settings():
+    return {"max_locks_per_transaction": 256, "log_min_duration_statement": 200}
+```
+
+For anything else (the image, `env`, `mounts`, `ports`), override the `service` fixture. It
+returns the `Container` the server starts from, and you take the default as an argument:
+
+```python
+from dataclasses import replace
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_service(servex_postgres_service):
+    command = (*servex_postgres_service.command, "-c", "max_locks_per_transaction=256")
+    return replace(servex_postgres_service, command=command)
+```
+
+- `servex_postgres_service` and `servex_valkey_service` return the `Container` the server starts
+  from. The default already has the settings fixture, `SERVEX_POSTGRES_IMAGE`,
+  `SERVEX_POSTGRES_ARGS` and `SERVEX_VALKEY_IMAGE` applied.
+- Change `env`, `command`, `image`, `mounts` or any other field with `replace`.
+- With `SERVEX_POSTGRES_URL` or `SERVEX_VALKEY_URL` set, no container starts and the fixture is
+  not used.
+- For a flag in CI with no code change, use `SERVEX_POSTGRES_ARGS` instead.
+
 ## How Postgres works
 
 1. `servex_postgres_server` starts one Postgres container for the run, with `fsync` off and
