@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- SIGTERM (a cancelled CI job, `kill`) now stops the run through pytest: fixture teardown
+  removes the containers and the exit code is 143. The process used to end at once and leave
+  them. Nothing changes when the program or another plugin has its own SIGTERM handler (#24).
 - Python 3.14 and 3.15 are tested and supported.
 - `servex_postgres` and every `servex_postgres_clean` reset copy the template with
   `STRATEGY = FILE_COPY` on Postgres 15 or newer. Older servers get the same statement as

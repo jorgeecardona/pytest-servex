@@ -28,7 +28,7 @@ from pytest_servex.spec import (
 )
 from pytest_servex.valkey import REDIS, VALKEY, ValkeyDatabase, ValkeyServer
 
-__version__ = "0.4.15"  # the single source of truth; pyproject reads it via [tool.hatch.version]
+__version__ = "0.4.16"  # the single source of truth; pyproject reads it via [tool.hatch.version]
 
 __all__ = [
     "POSTGRES",

@@ -14,8 +14,11 @@ container and one template serve every worker. ``servex_postgres`` requests
 from __future__ import annotations
 
 import os
+import signal
+import threading
 from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import replace
+from types import FrameType
 from typing import Any
 
 import pytest
@@ -148,6 +151,41 @@ def pytest_runtest_setup(item: pytest.Item) -> Generator[None]:
 
 
 Settings = Mapping[str, SettingValue]
+
+
+SIGTERM_EXIT_CODE = 128 + signal.SIGTERM  # 143, what a shell reports for a SIGTERM death
+
+
+def _exit_on_sigterm(_signum: int, _frame: FrameType | None) -> None:
+    """Stop the run with ``pytest.exit``, so pytest runs fixture teardown before it exits.
+
+    The default handler comes back first: a second SIGTERM kills the process at once, as it
+    did before, when a teardown hangs (#24).
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    pytest.exit("SIGTERM", returncode=SIGTERM_EXIT_CODE)
+
+
+def pytest_sessionstart() -> None:
+    """Handle SIGTERM so a cancelled run removes its containers.
+
+    Python's default for SIGTERM ends the process with no fixture teardown, and the
+    containers stay. The handler is installed only in the main thread (Python allows no
+    other) and only when SIGTERM still has the default handler: a handler of the program
+    or of another plugin is never replaced (#24).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, _exit_on_sigterm)
+
+
+def pytest_unconfigure() -> None:
+    """Give SIGTERM its default handler back, if the handler is still this plugin's (#24)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    if signal.getsignal(signal.SIGTERM) is _exit_on_sigterm:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 @pytest.fixture(scope="session")

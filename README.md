@@ -376,6 +376,16 @@ container, not the job, so files of the job are not visible through a `Bind`.
 This repository runs both modes in its own pipeline: the jobs `dind-tls` and `dind-plain` in
 [.gitlab-ci.yml](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/.gitlab-ci.yml).
 
+## Cancelled runs
+
+A cancelled CI job and `kill` send SIGTERM. pytest-servex handles it: pytest stops, fixture
+teardown removes the containers, and the exit code is 143.
+
+- A second SIGTERM ends the process at once, with no teardown.
+- The handler is installed only when SIGTERM has Python's default handler. Your own handler,
+  or another plugin's, is never replaced. The default comes back when the session ends.
+- SIGKILL cannot be handled. The next run removes what such a run left.
+
 ## Why pytest-servex
 
 The alternative is [testcontainers-python](https://pypi.org/project/testcontainers/). The
@@ -400,6 +410,7 @@ implementations.
 - `running`: starts and stops containers outside pytest with a context manager.
 - `http_ready` and `log_ready`: wait for a service before tests start.
 - Automatic cleanup of containers from killed runs, no Ryuk sidecar.
+- SIGTERM (a cancelled CI job) runs fixture teardown, so the containers are removed.
 - Works with pytest-parallex (one container for the run) and pytest-xdist (one per worker).
 - No Docker SDK: talks to the Docker API with the standard library only.
 
