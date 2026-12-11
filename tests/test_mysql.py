@@ -295,11 +295,12 @@ def test_settings_reach_the_server(servex_mysql):
 """
 
 
-def _servex_containers() -> int:
+def _servex_containers() -> frozenset[str]:
+    """Ids of the servex containers on the host. Other runs may start or stop theirs."""
     filters = json.dumps({"label": [lifecycle.LABEL]})
     with Engine() as engine:
         found: list[Any] = engine.call("GET", "/containers/json", query={"filters": filters})
-    return len(found)
+    return frozenset(c["Id"] for c in found)
 
 
 def _run(
@@ -345,7 +346,7 @@ def test_serial_run_uses_one_database(
     result.assert_outcomes(passed=4)
     _assert_each_worker_has_its_own_prepared_database(lines, {"servex_main"})
     assert {line[4] for line in lines if line[0] == "test"} == {image.partition(":")[0]}
-    assert _servex_containers() == before  # removed at session end
+    assert not _servex_containers() - before  # removed at session end
 
 
 @needs_docker
@@ -359,7 +360,7 @@ def test_parallex_workers_share_one_server(
     workers = {line[1] for line in lines if line[0] == "test"}
     assert workers and workers <= {"servex_f0", "servex_f1"}
     _assert_each_worker_has_its_own_prepared_database(lines, workers)
-    assert _servex_containers() == before
+    assert not _servex_containers() - before
 
 
 @needs_docker
@@ -370,7 +371,7 @@ def test_xdist_workers_share_one_server(
     result, lines = _run(pytester, monkeypatch, "-p", "no:parallex", "-n", "2")
     result.assert_outcomes(passed=4)
     _assert_each_worker_has_its_own_prepared_database(lines, {"servex_gw0", "servex_gw1"})
-    assert _servex_containers() == before  # the controller removed the one container
+    assert not _servex_containers() - before  # the controller removed the one container
 
 
 @needs_docker
@@ -424,5 +425,5 @@ def test_url_variable_uses_that_server_and_starts_nothing(
     result.assert_outcomes(passed=4)
     tests = [line for line in lines if line[0] == "test"]
     assert {line[3] for line in tests} == {external_server.url}
-    assert _servex_containers() == before
+    assert not _servex_containers() - before
     assert "servex_main" not in _databases(external_server)  # dropped when the worker ended

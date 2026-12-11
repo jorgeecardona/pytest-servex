@@ -56,12 +56,13 @@ def test_insert(servex_postgres, n):
 """
 
 
-def _servex_containers() -> int:
+def _servex_containers() -> frozenset[str]:
+    """Ids of the servex containers on the host. Other runs may start or stop theirs."""
     with Engine() as engine:
         found: list[Any] = engine.call(
             "GET", "/containers/json", query={"filters": f'{{"label": ["{lifecycle.LABEL}"]}}'}
         )
-    return len(found)
+    return frozenset(c["Id"] for c in found)
 
 
 def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, *args: str) -> list[str]:
@@ -84,7 +85,7 @@ def test_serial_run_uses_one_database(
     tests = [line for line in lines if line.startswith("test ")]
     assert {line.split()[1] for line in tests} == {"servex_main"}
     assert sorted(int(line.split()[2]) for line in tests) == [0, 1, 2, 3]
-    assert _servex_containers() == before  # removed at session end
+    assert not _servex_containers() - before  # removed at session end
 
 
 def test_parallex_fork_shares_container_and_template(
