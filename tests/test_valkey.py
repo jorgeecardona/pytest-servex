@@ -116,3 +116,25 @@ def test_valkey_settings_fixture_reaches_the_server(pytester: pytest.Pytester) -
     pytester.makeconftest(VALKEY_SETTINGS_CONFTEST)
     pytester.makepyfile(test_inner=INNER_VALKEY_SETTINGS)
     pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#18)
+
+
+INNER_VALKEY_CLEAN = """
+import pytest
+from pytest_servex import valkey
+
+
+def test_dirty(servex_valkey):
+    valkey.command(servex_valkey.url, ("SET", "left_over", "1"))
+
+
+@pytest.mark.parametrize("n", range(3))
+def test_sees_no_keys(servex_valkey_clean, servex_valkey, n):
+    assert servex_valkey_clean == servex_valkey
+    assert valkey.command(servex_valkey_clean.url, ("DBSIZE",)) == [":0"]
+    valkey.command(servex_valkey_clean.url, ("SET", f"key{n}", "1"))
+"""
+
+
+def test_valkey_clean_fixture_flushes_before_each_test(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_inner=INNER_VALKEY_CLEAN)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=4)  # (#30)

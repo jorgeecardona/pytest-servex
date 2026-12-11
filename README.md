@@ -109,6 +109,9 @@ def test_cache(servex_valkey):
     r.set("k", "v")
 ```
 
+`servex_valkey` keeps keys from earlier tests on the same worker. Request `servex_valkey_clean`
+instead to get the same database flushed (`FLUSHDB`) before each test.
+
 The container runs with persistence off and 128 databases. Set `SERVEX_VALKEY_IMAGE=redis:7-alpine`
 to test against Redis instead.
 
@@ -365,6 +368,7 @@ implementations.
 - `servex_postgres_clean`: a fresh copy of the template before each test (faster than
   TRUNCATE in one measurement of 66 tables).
 - `servex_valkey`: one Valkey or Redis database number per worker, flushed on start and end.
+- `servex_valkey_clean`: the same database, flushed before each test.
 - `container_fixture`: turns any Docker image into a session-scoped pytest fixture.
 - `running`: starts and stops containers outside pytest with a context manager.
 - `http_ready` and `log_ready`: wait for a service before tests start.

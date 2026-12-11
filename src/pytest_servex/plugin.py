@@ -228,3 +228,16 @@ def servex_valkey(servex_valkey_server: ValkeyServer, worker_id: str) -> Iterato
         yield database
     finally:
         valkey.claim(servex_valkey_server, database.index)
+
+
+@pytest.fixture
+def servex_valkey_clean(
+    servex_valkey_server: ValkeyServer, servex_valkey: ValkeyDatabase
+) -> ValkeyDatabase:
+    """This worker's database, flushed before the test.
+
+    Use it instead of ``servex_valkey`` when tests must not see each other's keys. It sends one
+    ``FLUSHDB`` before every test, the first one included: an earlier ``servex_valkey`` test
+    may have written keys. Open connections stay open (#30).
+    """
+    return valkey.claim(servex_valkey_server, servex_valkey.index)
