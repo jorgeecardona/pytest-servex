@@ -1,6 +1,7 @@
 """Tests for the pure functions: no Docker, no Postgres."""
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ from pytest_servex import errors, lifecycle, postgres, valkey
 from pytest_servex._engine import DockerHost, demux_logs
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Bind, Container, Mount, Network, Tmpfs, Volume
-from tests.fake_engine import use_fake_engine
+from tests.fake_engine import FakeEngine, use_fake_engine
 
 
 @pytest.mark.parametrize(
@@ -138,6 +139,133 @@ def test_remove_stale_raises_other_docker_errors(monkeypatch: pytest.MonkeyPatch
     use_fake_engine(monkeypatch, handler)
     with pytest.raises(errors.DockerError, match="boom"):
         lifecycle.remove_stale()
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("90", 90),
+        ("90s", 90),
+        ("30m", 1800),
+        ("2h", 7200),
+        ("1d", 86400),
+        ("1.5h", 5400),
+        ("0.5", 0.5),
+        ("2H", 7200),
+        (" 2h ", 7200),
+        ("2 h", 7200),
+    ],
+)
+def test_parse_duration(text: str, seconds: float) -> None:
+    assert lifecycle.parse_duration(text) == seconds  # (#25)
+
+
+@pytest.mark.parametrize(
+    "text", ["", " ", "h", "2x", "two hours", "-1", "-2h", "1h30m", "2hh", "0", "0h", "1e3", ".5"]
+)
+def test_parse_duration_refuses_bad_input(text: str) -> None:
+    with pytest.raises(errors.ServexError, match="not a duration") as raised:
+        lifecycle.parse_duration(text)
+    assert repr(text) in str(raised.value)
+
+
+def test_max_age_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(lifecycle.ENV_MAX_AGE, raising=False)
+    assert lifecycle.max_age_from_env() is None
+    monkeypatch.setenv(lifecycle.ENV_MAX_AGE, "")
+    assert lifecycle.max_age_from_env() is None
+    monkeypatch.setenv(lifecycle.ENV_MAX_AGE, "2h")
+    assert lifecycle.max_age_from_env() == 7200
+    monkeypatch.setenv(lifecycle.ENV_MAX_AGE, "soon")
+    with pytest.raises(errors.ServexError, match="SERVEX_MAX_AGE is not a duration: 'soon'"):
+        lifecycle.max_age_from_env()
+
+
+def test_live_here_only_with_this_host_this_pid_namespace_and_a_live_pid() -> None:
+    here = {lifecycle.LABEL_HOST: "here", lifecycle.LABEL_PIDNS: "pid:[1]"}
+    other_host = {lifecycle.LABEL_HOST: "job-42", lifecycle.LABEL_PIDNS: "pid:[1]"}
+    other_ns = {lifecycle.LABEL_HOST: "here", lifecycle.LABEL_PIDNS: "pid:[2]"}
+    assert lifecycle.is_live_here(here, "here", "pid:[1]", pid_alive=True)
+    assert not lifecycle.is_live_here(here, "here", "pid:[1]", pid_alive=False)
+    assert not lifecycle.is_live_here(other_host, "here", "pid:[1]", pid_alive=True)
+    assert not lifecycle.is_live_here(other_ns, "here", "pid:[1]", pid_alive=True)
+    assert not lifecycle.is_live_here({}, "here", "pid:[1]", pid_alive=True)
+
+
+def test_expired_only_when_older_and_not_of_a_live_run_here() -> None:
+    assert lifecycle.is_expired(7201, 7200, live_here=False)
+    assert not lifecycle.is_expired(7200, 7200, live_here=False)  # not older
+    assert not lifecycle.is_expired(10**9, None, live_here=False)  # off by default
+    assert not lifecycle.is_expired(10**9, 1, live_here=True)  # a live run here: never (#25)
+
+
+def _aged_listing(*containers: tuple[str, dict[str, str], float]) -> dict[str, object]:
+    """Docker's answers to the list requests: containers as (id, labels, age in seconds)."""
+    now = time.time()
+    return {
+        "/containers/json": [
+            {"Id": name, "Labels": labels, "Created": int(now - age)}
+            for name, labels, age in containers
+        ],
+        "/networks": [],
+        "/volumes": {"Volumes": None},
+    }
+
+
+OTHER_JOB = {
+    lifecycle.LABEL: "1",
+    lifecycle.LABEL_PID: "7",
+    lifecycle.LABEL_HOST: "runner-job-42",
+    lifecycle.LABEL_PIDNS: "pid:[42]",
+}
+
+
+def _deleted(fake: FakeEngine) -> list[str]:
+    return [path for method, path in fake.calls if method == "DELETE"]
+
+
+def test_remove_stale_with_a_max_age_removes_old_containers_of_other_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(lifecycle.ENV_MAX_AGE, raising=False)
+    listing = _aged_listing(
+        ("old", OTHER_JOB, 3 * 3600),
+        ("young", OTHER_JOB, 600),
+        ("mine", lifecycle.run_labels(), 3 * 3600),  # this run, older than the age
+    )
+    fake = use_fake_engine(monkeypatch, lambda _method, path: listing.get(path))
+    assert lifecycle.remove_stale(max_age=7200) == 1
+    assert _deleted(fake) == ["/containers/old"]  # (#25)
+
+
+def test_remove_stale_reads_the_max_age_from_the_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(lifecycle.ENV_MAX_AGE, "2h")
+    listing = _aged_listing(("old", OTHER_JOB, 3 * 3600), ("young", OTHER_JOB, 3600))
+    fake = use_fake_engine(monkeypatch, lambda _method, path: listing.get(path))
+    assert lifecycle.remove_stale() == 1
+    assert _deleted(fake) == ["/containers/old"]
+
+
+def test_remove_stale_without_a_max_age_keeps_old_containers_of_other_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(lifecycle.ENV_MAX_AGE, raising=False)
+    listing = _aged_listing(("old", OTHER_JOB, 30 * 86400))
+    fake = use_fake_engine(monkeypatch, lambda _method, path: listing.get(path))
+    assert lifecycle.remove_stale() == 0
+    assert _deleted(fake) == []
+
+
+def test_remove_stale_with_a_bad_max_age_raises_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(lifecycle.ENV_MAX_AGE, "2 hours")
+    fake = use_fake_engine(monkeypatch, lambda _method, _path: None)
+    with pytest.raises(errors.ServexError, match="SERVEX_MAX_AGE"):
+        lifecycle.remove_stale()
+    assert fake.calls == []
 
 
 def test_demux_logs_strips_frame_headers() -> None:

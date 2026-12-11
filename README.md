@@ -385,6 +385,9 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 - `SERVEX_VALKEY_IMAGE`: the image to start. Default `valkey/valkey:8-alpine`.
 - `SERVEX_IMAGE_PREFIX`: pull images through a registry mirror. See
   [A registry mirror](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#a-registry-mirror).
+- `SERVEX_MAX_AGE`: also remove pytest-servex containers older than this, for example `2h`.
+  Off by default. See
+  [A shared Docker host](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#a-shared-docker-host).
 - `servex_postgres_load` (ini option, not a variable): SQL files to run on the template. See
   [Load SQL files](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#load-sql-files).
 - `DOCKER_HOST`: the Docker API, `unix://` or `tcp://`. Podman's Docker-compatible socket is
@@ -533,6 +536,28 @@ teardown removes the containers, and the exit code is 143.
 - The handler is installed only when SIGTERM has Python's default handler. Your own handler,
   or another plugin's, is never replaced. The default comes back when the session ends.
 - SIGKILL cannot be handled. The next run removes what such a run left.
+
+### A shared Docker host
+
+The next run finds leftovers by host name and pid namespace. On a CI runner with a mounted
+Docker socket every job has a new host name, so the containers of a killed job stay. Set
+`SERVEX_MAX_AGE` to remove them by age:
+
+```bash
+export SERVEX_MAX_AGE=2h
+```
+
+- Every run then also removes pytest-servex containers created more than 2 hours ago, from
+  any job.
+- The value is a number of seconds (`90`) or a number with `s`, `m`, `h` or `d` (`30m`, `2h`,
+  `1d`). Another value stops the run with an error that names it.
+- Off by default. It also removes the container of another job that is still running and is
+  older than the age, so set it above your longest run.
+- A container of a live run on the same host name and pid namespace is never removed,
+  whatever its age. That covers the run itself.
+- Only containers are removed by age, not networks or volumes.
+- The age is the container's creation time on the Docker daemon's clock, read against the
+  clock of the machine that runs pytest.
 
 ## Why pytest-servex
 

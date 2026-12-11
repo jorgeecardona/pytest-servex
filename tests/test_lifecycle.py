@@ -177,3 +177,24 @@ def test_image_prefix_starts_the_container_from_the_prefixed_name(
     finally:
         with Engine() as engine:
             engine.call("DELETE", f"/images/{prefix}/alpine:3")  # removes the name only
+
+
+@needs_docker
+def test_docker_lists_a_container_with_its_created_time_in_seconds() -> None:
+    # SERVEX_MAX_AGE compares this field with time.time(), so the test reads what a real
+    # daemon answers. It removes nothing: other runs may share this Docker (#25).
+    with running(Container(image="alpine:3", command=("sleep", "300"))) as started:
+        with Engine() as engine:
+            listed = engine.call(
+                "GET", "/containers/json", query={"filters": f'{{"id": ["{started.id}"]}}'}
+            )
+        created = listed[0]["Created"]
+        assert isinstance(created, int)
+        assert abs(time.time() - created) < 120
+        mine = lifecycle.run_labels()
+        assert lifecycle.is_live_here(
+            listed[0]["Labels"],
+            mine[lifecycle.LABEL_HOST],
+            mine[lifecycle.LABEL_PIDNS],
+            pid_alive=True,
+        )

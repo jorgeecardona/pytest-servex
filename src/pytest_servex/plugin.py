@@ -27,7 +27,7 @@ import pytest
 
 from pytest_servex import _worker_id, fixtures, postgres, valkey
 from pytest_servex.errors import DockerUnavailable, ServexError
-from pytest_servex.lifecycle import image_env, remove_stale, running
+from pytest_servex.lifecycle import image_env, max_age_from_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Container, SettingValue
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
@@ -137,6 +137,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", f"{MARKER}: the test uses a pytest-servex fixture (set by pytest-servex)"
     )
     missing_policy(config)  # a wrong SERVEX_MISSING stops the run here
+    try:
+        max_age_from_env()  # and so does a wrong SERVEX_MAX_AGE (#25)
+    except ServexError as error:
+        raise pytest.UsageError(str(error)) from error
 
 
 def uses_servex(item: pytest.Item) -> bool:

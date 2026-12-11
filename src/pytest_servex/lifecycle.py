@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import socket
 import time
 from collections.abc import Generator
@@ -19,7 +20,14 @@ from pathlib import Path
 from typing import Any, overload
 
 from pytest_servex._engine import Engine, demux_logs
-from pytest_servex.errors import Conflict, DockerError, ImageNotFound, NotFound, NotReady
+from pytest_servex.errors import (
+    Conflict,
+    DockerError,
+    ImageNotFound,
+    NotFound,
+    NotReady,
+    ServexError,
+)
 from pytest_servex.spec import (
     Bind,
     Container,
@@ -38,6 +46,10 @@ LABEL_HOST = "pytest-servex.host"
 LABEL_PIDNS = "pytest-servex.pidns"
 
 ENV_IMAGE_PREFIX = "SERVEX_IMAGE_PREFIX"
+ENV_MAX_AGE = "SERVEX_MAX_AGE"
+
+_DURATION = re.compile(r"(\d+(?:\.\d+)?)\s*([smhd]?)")
+_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 type Spec = Network | Volume | Container
 type Running = RunningNetwork | RunningVolume | RunningContainer
@@ -75,6 +87,60 @@ def is_stale(labels: dict[str, str], host: str, namespace: str, *, pid_alive: bo
     """
     same_place = labels.get(LABEL_HOST) == host and labels.get(LABEL_PIDNS, "") == namespace
     return same_place and not pid_alive
+
+
+def parse_duration(text: str) -> float:
+    """Return the seconds in ``text``: a number, with an optional unit ``s``, ``m``, ``h`` or ``d``.
+
+    ``90`` and ``90s`` give 90, ``30m`` gives 1800, ``2h`` gives 7200, ``1.5h`` gives 5400 and
+    ``1d`` gives 86400. Uppercase units and spaces around the text are accepted. One number
+    only: ``1h30m`` is refused (#25).
+
+    Raises:
+        ServexError: ``text`` is not such a duration, or it is 0.
+    """
+    found = _DURATION.fullmatch(text.strip().lower())
+    seconds = float(found.group(1)) * _UNIT_SECONDS[found.group(2)] if found else 0.0
+    if seconds <= 0:
+        raise ServexError(
+            f"not a duration: {text!r} (use seconds, or a number with s, m, h or d: 90, 30m, 2h)"
+        )
+    return seconds
+
+
+def max_age_from_env() -> float | None:
+    """Return ``SERVEX_MAX_AGE`` in seconds, or None when it is not set or empty.
+
+    Raises:
+        ServexError: The value is not a duration (see ``parse_duration``).
+    """
+    text = os.environ.get(ENV_MAX_AGE, "").strip()
+    if not text:
+        return None
+    try:
+        return parse_duration(text)
+    except ServexError as err:
+        raise ServexError(f"{ENV_MAX_AGE} is {err}") from err
+
+
+def is_live_here(labels: dict[str, str], host: str, namespace: str, *, pid_alive: bool) -> bool:
+    """Return True if a labelled object belongs to a live run on this host and pid namespace.
+
+    That is this run, its pytest-parallex controller, or another run on this machine. An
+    object of another ``host`` or pid ``namespace`` is never live here: its pid cannot be
+    checked from this process (#25).
+    """
+    same_place = labels.get(LABEL_HOST) == host and labels.get(LABEL_PIDNS, "") == namespace
+    return same_place and pid_alive
+
+
+def is_expired(age: float, max_age: float | None, *, live_here: bool) -> bool:
+    """Return True if a container of ``age`` seconds is older than ``max_age`` and may be removed.
+
+    Always False when ``max_age`` is None, and always False for a container of a live run
+    here (see ``is_live_here``), whatever its age (#25).
+    """
+    return max_age is not None and age > max_age and not live_here
 
 
 def container_create_body(
@@ -426,10 +492,24 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _label_pid_alive(labels: dict[str, str]) -> bool:
+    pid = labels.get(LABEL_PID, "")
+    return pid.isdigit() and _pid_alive(int(pid))
+
+
 def _stale(labels: dict[str, str] | None, host: str, namespace: str) -> bool:
     labels = labels or {}
-    pid = labels.get(LABEL_PID, "")
-    return is_stale(labels, host, namespace, pid_alive=pid.isdigit() and _pid_alive(int(pid)))
+    return is_stale(labels, host, namespace, pid_alive=_label_pid_alive(labels))
+
+
+def _expired(item: dict[str, Any], host: str, namespace: str, max_age: float | None) -> bool:
+    """True if the container in a ``GET /containers/json`` item is older than ``max_age``."""
+    created = item.get("Created")  # seconds since 1970, on the daemon's clock
+    if not isinstance(created, int | float):
+        return False
+    labels: dict[str, str] = item.get("Labels") or {}
+    live = is_live_here(labels, host, namespace, pid_alive=_label_pid_alive(labels))
+    return is_expired(time.time() - created, max_age, live_here=live)
 
 
 _BUSY_OR_GONE = frozenset({403, 404, 409})
@@ -457,7 +537,7 @@ def _remove_stale(engine: Engine, path: str, query: dict[str, str] | None = None
     return 1
 
 
-def remove_stale() -> int:
+def remove_stale(*, max_age: float | None = None) -> int:
     """Remove the containers, networks, and volumes of killed runs on this host.
 
     A normal run removes its own objects. A run killed with SIGKILL cannot, so the next
@@ -467,7 +547,24 @@ def remove_stale() -> int:
     Only objects labelled with this host name and this pid namespace are checked, so a
     live run in another container is never touched. Several sessions can call this at
     once: an object that another session is removing is skipped (#11).
+
+    With a maximum age, labelled containers older than that are removed too, from any host
+    name and pid namespace. That is for a CI runner with a mounted Docker socket, where
+    every job has a new host name. It is off by default, because it also removes the
+    container of a live run of another job that is older than the age. A container of a
+    live run on this host and pid namespace is never removed: see ``is_live_here``. Networks
+    and volumes are not removed by age. The age is read on the Docker daemon's clock
+    against this machine's clock (#25).
+
+    Args:
+        max_age: The maximum age in seconds. None reads ``SERVEX_MAX_AGE`` (``2h``, ``30m``,
+            ``90``), and no variable means no removal by age.
+
+    Raises:
+        ServexError: ``SERVEX_MAX_AGE`` is not a duration.
     """
+    if max_age is None:
+        max_age = max_age_from_env()
     host = socket.gethostname()
     namespace = pid_namespace()
     filters = {"filters": f'{{"label": ["{LABEL}"]}}'}
@@ -477,7 +574,9 @@ def remove_stale() -> int:
             "GET", "/containers/json", query={"all": "1", **filters}
         )
         for item in containers:
-            if _stale(item.get("Labels"), host, namespace):
+            if _stale(item.get("Labels"), host, namespace) or _expired(
+                item, host, namespace, max_age
+            ):
                 # v=1 also removes anonymous volumes, as in _remove_container.
                 removed += _remove_stale(
                     engine, f"/containers/{item['Id']}", {"force": "1", "v": "1"}

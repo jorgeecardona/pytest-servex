@@ -141,3 +141,13 @@ def test_an_unknown_policy_stops_the_run(
     result = pytester.runpytest_subprocess("-p", "no:parallex")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines(["*SERVEX_MISSING must be error or skip*"])
+
+
+def test_a_bad_max_age_stops_the_run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SERVEX_MAX_AGE", "2 hours")
+    pytester.makepyfile(test_inner=INNER)
+    result = pytester.runpytest_subprocess("-p", "no:parallex")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*SERVEX_MAX_AGE is not a duration: '2 hours'*"])  # (#25)

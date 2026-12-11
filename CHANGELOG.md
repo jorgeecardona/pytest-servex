@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SERVEX_MAX_AGE=2h` makes every run also remove pytest-servex containers older than that,
+  for a CI runner where every job has a new host name. Off by default (#25).
 - `SERVEX_IMAGE_PREFIX=mirror.example/hub` pulls and starts every image with no registry host
   through that mirror, for example to stay under the Docker Hub pull limit in CI (#27).
 - Ini option `servex_postgres_load = schema.sql seed.sql` runs SQL files on the template
