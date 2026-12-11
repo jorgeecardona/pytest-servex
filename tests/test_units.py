@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -156,6 +157,112 @@ def test_demux_logs_strips_frame_headers() -> None:
 )
 def test_split_image(image: str, expected: tuple[str, str]) -> None:
     assert lifecycle.split_image(image) == expected
+
+
+MIRROR = "mirror.example/hub"
+
+
+@pytest.mark.parametrize(
+    ("image", "prefix", "expected"),
+    [
+        ("postgres:17-alpine", MIRROR, "mirror.example/hub/postgres:17-alpine"),
+        ("postgres", MIRROR, "mirror.example/hub/postgres"),
+        ("library/x", MIRROR, "mirror.example/hub/library/x"),
+        ("valkey/valkey:8-alpine", MIRROR, "mirror.example/hub/valkey/valkey:8-alpine"),
+        ("myorg/team/api:1.4", MIRROR, "mirror.example/hub/myorg/team/api:1.4"),
+        ("postgres@sha256:ab12", MIRROR, "mirror.example/hub/postgres@sha256:ab12"),
+        ("library/x:1@sha256:ab12", MIRROR, "mirror.example/hub/library/x:1@sha256:ab12"),
+        # A registry host in the name: never changed.
+        ("ghcr.io/a/b", MIRROR, "ghcr.io/a/b"),
+        ("ghcr.io/a/b:1@sha256:ab12", MIRROR, "ghcr.io/a/b:1@sha256:ab12"),
+        ("docker.io/library/postgres:17", MIRROR, "docker.io/library/postgres:17"),
+        ("localhost/x", MIRROR, "localhost/x"),
+        ("localhost:5000/x", MIRROR, "localhost:5000/x"),
+        ("registry:5000/team/pg:1.2", MIRROR, "registry:5000/team/pg:1.2"),
+        ("mirror.example/hub/postgres:17", MIRROR, "mirror.example/hub/postgres:17"),
+        # The prefix: empty is off, and one slash joins the two parts.
+        ("postgres:17-alpine", "", "postgres:17-alpine"),
+        ("postgres:17-alpine", "   ", "postgres:17-alpine"),
+        ("postgres:17-alpine", "mirror.example/hub/", "mirror.example/hub/postgres:17-alpine"),
+        ("postgres:17-alpine", " mirror.example/hub/ ", "mirror.example/hub/postgres:17-alpine"),
+        ("postgres:17-alpine", "mirror.example:5000", "mirror.example:5000/postgres:17-alpine"),
+        ("localhost:5000/x", "mirror.example/hub/", "localhost:5000/x"),
+    ],
+)
+def test_with_image_prefix(image: str, prefix: str, expected: str) -> None:
+    assert lifecycle.with_image_prefix(image, prefix) == expected  # (#27)
+
+
+def test_mirrored_reads_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(lifecycle.ENV_IMAGE_PREFIX, raising=False)
+    assert lifecycle.mirrored("postgres:17") == "postgres:17"
+    monkeypatch.setenv(lifecycle.ENV_IMAGE_PREFIX, MIRROR)
+    assert lifecycle.mirrored("postgres:17") == "mirror.example/hub/postgres:17"
+
+
+def _start_answers(method: str, path: str) -> Any:
+    """Docker's answers to the requests of ``start(Container(...))``."""
+    if path == "/containers/create":
+        return {"Id": "c1"}
+    if path == "/containers/c1/json":
+        return {"NetworkSettings": {"Ports": {}}}
+    return None
+
+
+def test_image_prefix_is_used_in_the_pull_and_in_the_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(lifecycle.ENV_IMAGE_PREFIX, MIRROR)
+    fake = use_fake_engine(monkeypatch, _start_answers)
+    spec = Container(image="postgres:17-alpine", pull="always")
+    started = lifecycle.start(spec)
+    pull, create = fake.requests[0], fake.requests[1]
+    assert (pull.path, pull.query) == (
+        "/images/create",
+        {"fromImage": "mirror.example/hub/postgres", "tag": "17-alpine"},
+    )
+    assert (create.path, create.body["Image"]) == (
+        "/containers/create",
+        "mirror.example/hub/postgres:17-alpine",
+    )
+    assert started.spec == spec  # the result keeps the name the user wrote (#27)
+
+
+def test_image_prefix_is_used_when_a_missing_image_is_pulled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(lifecycle.ENV_IMAGE_PREFIX, MIRROR)
+    creates: list[bool] = []
+
+    def handler(method: str, path: str) -> Any:
+        if path == "/containers/create":
+            creates.append(True)
+            if len(creates) == 1:
+                raise errors.NotFound(404, "No such image")
+        return _start_answers(method, path)
+
+    fake = use_fake_engine(monkeypatch, handler)
+    lifecycle.start(Container(image="valkey/valkey:8-alpine"))
+    assert fake.requests[1].query == {
+        "fromImage": "mirror.example/hub/valkey/valkey",
+        "tag": "8-alpine",
+    }
+    assert fake.requests[2].body["Image"] == "mirror.example/hub/valkey/valkey:8-alpine"
+
+
+def test_no_image_prefix_leaves_the_requests_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(lifecycle.ENV_IMAGE_PREFIX, raising=False)
+    fake = use_fake_engine(monkeypatch, _start_answers)
+    lifecycle.start(Container(image="postgres:17-alpine", pull="always"))
+    assert fake.requests[0].query == {"fromImage": "postgres", "tag": "17-alpine"}
+    assert fake.requests[1].body["Image"] == "postgres:17-alpine"
+
+
+def test_image_env_uses_the_image_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(lifecycle.ENV_IMAGE_PREFIX, MIRROR)
+    fake = use_fake_engine(monkeypatch, lambda _method, _path: {"Config": {"Env": []}})
+    lifecycle.image_env("postgres:18")
+    assert fake.calls == [("GET", "/images/mirror.example/hub/postgres:18/json")]
 
 
 def test_container_create_body() -> None:

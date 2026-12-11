@@ -14,6 +14,7 @@ import socket
 import time
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, overload
 
@@ -35,6 +36,8 @@ LABEL = "pytest-servex"
 LABEL_PID = "pytest-servex.pid"
 LABEL_HOST = "pytest-servex.host"
 LABEL_PIDNS = "pytest-servex.pidns"
+
+ENV_IMAGE_PREFIX = "SERVEX_IMAGE_PREFIX"
 
 type Spec = Network | Volume | Container
 type Running = RunningNetwork | RunningVolume | RunningContainer
@@ -137,6 +140,42 @@ def split_image(image: str) -> tuple[str, str]:
     return repo, tag
 
 
+def has_registry_host(image: str) -> bool:
+    """True when the image name starts with a registry host (``ghcr.io/a/b``).
+
+    Docker's own rule: the part before the first ``/`` is a host when it has a ``.`` or a
+    ``:``, or is ``localhost``. A name with no ``/`` has no host, also with a tag or a
+    digest (``postgres:17``, ``postgres@sha256:...``). ``library/postgres`` and
+    ``myorg/api`` have none either: Docker reads them as Docker Hub names (#27).
+    """
+    first, slash, _ = image.partition("/")
+    return bool(slash) and ("." in first or ":" in first or first == "localhost")
+
+
+def with_image_prefix(image: str, prefix: str) -> str:
+    """Return ``image`` with ``prefix`` and a ``/`` in front, for a registry mirror.
+
+    ``postgres:17`` with the prefix ``mirror.example/hub`` gives
+    ``mirror.example/hub/postgres:17``. Nothing else is changed: no ``library/`` is added.
+    The image is returned as it is when it names a registry host (see
+    ``has_registry_host``) or when ``prefix`` is empty. A ``/`` at the end of ``prefix`` and
+    spaces around it are dropped (#27).
+    """
+    prefix = prefix.strip().rstrip("/")
+    if not prefix or has_registry_host(image):
+        return image
+    return f"{prefix}/{image}"
+
+
+def mirrored(image: str) -> str:
+    """Return the image name Docker is asked for: ``image`` with ``SERVEX_IMAGE_PREFIX`` applied.
+
+    The variable is read on every call. Pass the name from the spec, never a name that
+    already has the prefix (#27).
+    """
+    return with_image_prefix(image, os.environ.get(ENV_IMAGE_PREFIX, ""))
+
+
 def _pull(engine: Engine, image: str) -> None:
     repo, tag = split_image(image)
     try:
@@ -151,11 +190,13 @@ def _pull(engine: Engine, image: str) -> None:
 def image_env(image: str) -> tuple[str, ...]:
     """Return the environment in the image's config, as ``NAME=value`` strings.
 
-    An image that is not local is pulled first.
+    An image that is not local is pulled first. ``SERVEX_IMAGE_PREFIX`` applies to the
+    name (#27).
 
     Raises:
         ImageNotFound: The image is not local and the pull failed.
     """
+    image = mirrored(image)
     path = f"/images/{image}/json"
     with Engine() as engine:
         try:
@@ -170,17 +211,17 @@ def image_env(image: str) -> tuple[str, ...]:
 
 def _create_container(engine: Engine, spec: Container) -> str:
     publish_ip = "127.0.0.1" if engine.host.kind == "unix" else ""
-    body = container_create_body(spec, run_labels(), publish_ip)
+    # The spec keeps the name the user wrote. Only the requests carry the mirror's name.
+    image = mirrored(spec.image)
+    body = container_create_body(replace(spec, image=image), run_labels(), publish_ip)
     if spec.pull == "always":
-        _pull(engine, spec.image)
+        _pull(engine, image)
     try:
         created = engine.call("POST", "/containers/create", body=body)
     except NotFound as err:
         if spec.pull != "missing":
-            raise ImageNotFound(
-                err.status, f"{spec.image} is not local and pull={spec.pull!r}"
-            ) from err
-        _pull(engine, spec.image)
+            raise ImageNotFound(err.status, f"{image} is not local and pull={spec.pull!r}") from err
+        _pull(engine, image)
         created = engine.call("POST", "/containers/create", body=body)
     return str(created["Id"])
 

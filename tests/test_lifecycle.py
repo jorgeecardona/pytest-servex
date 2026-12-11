@@ -20,6 +20,7 @@ from pytest_servex import (
     Tmpfs,
     Volume,
     http_ready,
+    lifecycle,
     log_ready,
     logs,
     refresh,
@@ -154,3 +155,25 @@ def test_start_refuses_a_network_name_that_exists_already() -> None:
     net = Network(_name("net"))
     with running(net), pytest.raises(Conflict):
         start(net)
+
+
+@needs_docker
+def test_image_prefix_starts_the_container_from_the_prefixed_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No registry is needed: alpine:3 gets a second local name that starts with the prefix,
+    # so a container that starts proves Docker was asked for that name (#27).
+    prefix = f"localhost:5000/{_name('mirror')}"
+    lifecycle.image_env("alpine:3")  # pulls it when it is not local
+    with Engine() as engine:
+        engine.call("POST", "/images/alpine:3/tag", query={"repo": f"{prefix}/alpine", "tag": "3"})
+    monkeypatch.setenv(lifecycle.ENV_IMAGE_PREFIX, prefix + "/")
+    try:
+        with running(Container(image="alpine:3", command=("sleep", "300"))) as started:
+            with Engine() as engine:
+                info = engine.call("GET", f"/containers/{started.id}/json")
+            assert info["Config"]["Image"] == f"{prefix}/alpine:3"
+            assert started.spec.image == "alpine:3"
+    finally:
+        with Engine() as engine:
+            engine.call("DELETE", f"/images/{prefix}/alpine:3")  # removes the name only

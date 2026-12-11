@@ -383,6 +383,8 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
   (`redis://[:password@]host:port`). An external server has 16 databases by default, so at most
   16 workers.
 - `SERVEX_VALKEY_IMAGE`: the image to start. Default `valkey/valkey:8-alpine`.
+- `SERVEX_IMAGE_PREFIX`: pull images through a registry mirror. See
+  [A registry mirror](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#a-registry-mirror).
 - `servex_postgres_load` (ini option, not a variable): SQL files to run on the template. See
   [Load SQL files](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#load-sql-files).
 - `DOCKER_HOST`: the Docker API, `unix://` or `tcp://`. Podman's Docker-compatible socket is
@@ -394,6 +396,32 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
 - `SERVEX_MISSING`: `skip` skips a test whose setup cannot reach Docker. Default `error`. The
   option `--servex-missing=skip` does the same. See
   [Without Docker](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#without-docker).
+
+### A registry mirror
+
+Docker Hub limits pulls, and CI reaches the limit first. Set `SERVEX_IMAGE_PREFIX` to pull
+through a mirror, with no change to the image names in your code:
+
+```bash
+export SERVEX_IMAGE_PREFIX=mirror.example/hub
+```
+
+| Image | Docker is asked for |
+|---|---|
+| `postgres:17-alpine` | `mirror.example/hub/postgres:17-alpine` |
+| `valkey/valkey:8-alpine` | `mirror.example/hub/valkey/valkey:8-alpine` |
+| `ghcr.io/a/b:1` | `ghcr.io/a/b:1` (it names a registry) |
+| `localhost:5000/x` | `localhost:5000/x` (it names a registry) |
+
+- The prefix goes on every image with no registry host: the default images, the
+  `SERVEX_*_IMAGE` variables and your own `Container` specs.
+- A name has a registry host when the part before the first `/` has a `.` or a `:`, or is
+  `localhost`.
+- Only the prefix and a `/` are added. A mirror that wants `library/postgres` needs that name
+  in the image: `SERVEX_POSTGRES_IMAGE=library/postgres:17-alpine`.
+- pytest-servex sends no registry credentials. For a mirror that needs a login, pull the
+  image before the run (`docker pull mirror.example/hub/postgres:17-alpine`): an image that
+  is local is not pulled again.
 
 ### Without Docker
 

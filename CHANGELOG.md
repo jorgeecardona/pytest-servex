@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SERVEX_IMAGE_PREFIX=mirror.example/hub` pulls and starts every image with no registry host
+  through that mirror, for example to stay under the Docker Hub pull limit in CI (#27).
 - Ini option `servex_postgres_load = schema.sql seed.sql` runs SQL files on the template
   database, in order, with no `servex_postgres_prepare` override. An override still replaces
   it (#28).
