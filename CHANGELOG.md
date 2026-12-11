@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Marker `servex` on every test that uses a servex fixture, so `pytest -m "not servex"` runs
+  the tests that need no container. `SERVEX_MISSING=skip` (or `--servex-missing=skip`) skips a
+  test whose setup cannot reach Docker. The default is still an error (#21).
 - `servex_valkey_clean` fixture: this worker's Valkey database, flushed before each test (#30).
 - `servex_postgres_service` and `servex_valkey_service` fixtures return the container the
   server starts from. Override one in `conftest.py` to change the server without copying the

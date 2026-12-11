@@ -14,12 +14,14 @@ container and one template serve every worker. ``servex_postgres`` requests
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
-from pytest_servex import _worker_id, postgres, valkey
+from pytest_servex import _worker_id, fixtures, postgres, valkey
+from pytest_servex.errors import DockerUnavailable
 from pytest_servex.lifecycle import image_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Container, SettingValue
@@ -35,6 +37,48 @@ WORKER_PREFIX = "servex"
 
 Prepare = Callable[[str], None]
 
+ENV_MISSING = "SERVEX_MISSING"
+OPTION_MISSING = "servex_missing"
+MISSING_CHOICES = ("error", "skip")
+MARKER = "servex"
+# Every test that reaches Docker through a built-in fixture requests one of these, directly
+# or through another fixture: pytest lists the whole fixture closure in ``fixturenames``.
+MARKED_FIXTURES = frozenset(
+    {
+        "servex_postgres_service",
+        "servex_postgres_server",
+        "servex_valkey_service",
+        "servex_valkey_server",
+    }
+)
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add ``--servex-missing``."""
+    parser.getgroup("servex").addoption(
+        "--servex-missing",
+        dest=OPTION_MISSING,
+        choices=MISSING_CHOICES,
+        default=None,
+        help="What a test does when its setup cannot reach Docker: error (default) or skip. "
+        f"Also the environment variable {ENV_MISSING}.",
+    )
+
+
+def missing_policy(config: pytest.Config) -> str:
+    """Return what a test does when its setup cannot reach Docker: ``"error"`` or ``"skip"``.
+
+    ``--servex-missing`` wins over ``SERVEX_MISSING``. The default is ``"error"`` (#21).
+
+    Raises:
+        pytest.UsageError: ``SERVEX_MISSING`` is set to another word.
+    """
+    chosen: str | None = config.getoption(OPTION_MISSING, None)
+    policy = chosen or os.environ.get(ENV_MISSING) or "error"
+    if policy not in MISSING_CHOICES:
+        raise pytest.UsageError(f"{ENV_MISSING} must be error or skip, not {policy!r}")
+    return policy
+
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
@@ -48,6 +92,59 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     if not has_worker_id:
         config.pluginmanager.register(_worker_id, "servex-worker-id")
+    config.addinivalue_line(
+        "markers", f"{MARKER}: the test uses a pytest-servex fixture (set by pytest-servex)"
+    )
+    missing_policy(config)  # a wrong SERVEX_MISSING stops the run here
+
+
+def uses_servex(item: pytest.Item) -> bool:
+    """True when the test requests a servex fixture, directly or through another fixture.
+
+    Built-in fixtures are found by name. A ``container_fixture`` fixture has a name the user
+    chose, so it is found by the module its function is defined in. That reads
+    ``item._fixtureinfo``, which is not public pytest API: when it is missing, only the
+    built-in fixtures count (#21).
+    """
+    names: tuple[str, ...] = tuple(getattr(item, "fixturenames", ()))
+    if not MARKED_FIXTURES.isdisjoint(names):
+        return True
+    info: Any = getattr(item, "_fixtureinfo", None)
+    by_name: dict[str, Any] = getattr(info, "name2fixturedefs", None) or {}
+    return any(
+        getattr(getattr(fixturedef, "func", None), "__module__", None) == fixtures.__name__
+        for fixturedefs in by_name.values()
+        for fixturedef in fixturedefs
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Add the ``servex`` marker to every test that uses a servex fixture.
+
+    ``tryfirst`` runs this before pytest applies ``-m``, so ``-m "not servex"`` deselects
+    the tests that need a container (#21).
+    """
+    for item in items:
+        if uses_servex(item):
+            item.add_marker(MARKER)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None]:
+    """Skip the test when its setup raises ``DockerUnavailable`` and the policy is ``skip``.
+
+    The error is caught here and not in the fixtures. pytest-parallex builds session
+    fixtures in the controller, outside any test, and a skip raised there stops the run.
+    pytest raises the stored error of a session fixture again for each later test, so each
+    of them is skipped too. An error in the test body is never turned into a skip (#21).
+    """
+    try:
+        return (yield)
+    except DockerUnavailable as error:
+        if missing_policy(item.config) == "skip":
+            pytest.skip(f"Docker is not available: {error}")
+        raise
 
 
 Settings = Mapping[str, SettingValue]

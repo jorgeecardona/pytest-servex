@@ -271,6 +271,33 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
   [TLS](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#tls).
 - `SERVEX_HOST`: where tests connect to published ports. Default: `127.0.0.1` for a unix socket,
   the host name of `DOCKER_HOST` for `tcp://`. Set it only when the ports are on another address.
+- `SERVEX_MISSING`: `skip` skips a test whose setup cannot reach Docker. Default `error`. The
+  option `--servex-missing=skip` does the same. See
+  [Without Docker](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#without-docker).
+
+### Without Docker
+
+pytest-servex adds the marker `servex` to every test that requests a servex fixture, directly
+or through another fixture. That covers the built-in fixtures and `container_fixture` fixtures.
+
+Run only the tests that need no container:
+
+```bash
+pytest -m "not servex"
+```
+
+Or run everything and skip the tests whose setup cannot reach Docker:
+
+```bash
+SERVEX_MISSING=skip pytest
+```
+
+- The skip applies when Docker's socket is missing or refuses the connection
+  (`DockerUnavailable`). Any other error stays an error.
+- A fixture of your own that calls `running()` gets the skip, and not the marker: add
+  `@pytest.mark.servex` to its tests yourself.
+- The marker is also set when `SERVEX_POSTGRES_URL` or `SERVEX_VALKEY_URL` points at a server
+  and no container starts.
 
 ### TLS
 

@@ -25,6 +25,8 @@ def container_fixture(
     Under pytest-parallex the container starts once, before the workers fork, and every
     worker shares it. Under pytest-xdist each worker starts its own. The container is
     removed at the end of the run; containers of killed runs are removed first.
+
+    A test that requests the fixture gets the ``servex`` marker (#21).
     """
 
     @pytest.fixture(scope="session")
