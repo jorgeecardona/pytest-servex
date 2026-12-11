@@ -235,6 +235,24 @@ def test_worker_database_name(worker: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("worker", "name", "expected"),
+    [
+        ("f0", "analytics", "servex_f0_analytics"),
+        ("gw1", "tenant_2", "servex_gw1_tenant_2"),
+        ("main", "2", "servex_main_2"),
+    ],
+)
+def test_named_database_name(worker: str, name: str, expected: str) -> None:
+    assert postgres.named_database_name("servex", worker, name) == expected  # (#22)
+
+
+@pytest.mark.parametrize("name", ["", "Analytics", "a-b", "a b", 'a"b', "x" * 60])
+def test_named_database_name_refuses_an_unsafe_part(name: str) -> None:
+    with pytest.raises(ValueError, match="not a safe database name"):
+        postgres.named_database_name("servex", "f0", name)
+
+
+@pytest.mark.parametrize(
     ("image", "data"),
     [
         ("postgres:17-alpine", "/var/lib/postgresql/data"),

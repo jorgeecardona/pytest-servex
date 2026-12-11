@@ -5,6 +5,7 @@ Fixture graph::
     servex_postgres_server   (session, once per run: container or SERVEX_POSTGRES_URL)
       -> servex_postgres_template  (session, once per run: runs servex_postgres_prepare)
         -> servex_postgres  (session, once per worker: needs worker_id)
+        -> servex_postgres_factory  (session, once per worker: more databases by name)
 
 Under pytest-parallex the first two are built in the controller before the fork, so one
 container and one template serve every worker. ``servex_postgres`` requests
@@ -17,14 +18,14 @@ import os
 import signal
 import threading
 from collections.abc import Callable, Generator, Iterator, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import FrameType
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 
 from pytest_servex import _worker_id, fixtures, postgres, valkey
-from pytest_servex.errors import DockerUnavailable
+from pytest_servex.errors import DockerUnavailable, ServexError
 from pytest_servex.lifecycle import image_env, remove_stale, running
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Container, SettingValue
@@ -39,6 +40,34 @@ TEMPLATE_NAME = "servex_template"
 WORKER_PREFIX = "servex"
 
 Prepare = Callable[[str], None]
+
+
+class MakeDatabase(Protocol):
+    """The function ``servex_postgres_factory`` returns."""
+
+    def __call__(self, name: str, template: str | None = None) -> PostgresDatabase:
+        """Return this worker's database ``name``, a copy of ``template``.
+
+        Args:
+            name: The last part of the database name: ``analytics`` gives
+                ``servex_<worker>_analytics``.
+            template: The database to copy. None means the run's template.
+
+        Raises:
+            ValueError: ``name`` is empty or has a character outside ``[a-z0-9_]``, or the
+                database name is longer than 63 characters.
+            ServexError: ``name`` was made before from another template (#22).
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class _Made:
+    """A database ``servex_postgres_factory`` made, and the template it is a copy of."""
+
+    template: str
+    database: PostgresDatabase
+
 
 ENV_MISSING = "SERVEX_MISSING"
 OPTION_MISSING = "servex_missing"
@@ -262,12 +291,34 @@ def servex_postgres_prepare() -> Prepare | None:
 
 
 @pytest.fixture(scope="session")
+def servex_postgres_template_name() -> str:
+    """The name of the template database. Override it to use another name.
+
+    The default is ``servex_template``. Two test suites that share one server
+    (``SERVEX_POSTGRES_URL``) at the same time need two names: each run drops and creates
+    its template. Use ``[a-z_][a-z0-9_]*``, at most 63 characters (#22).
+    """
+    return TEMPLATE_NAME
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_worker_prefix() -> str:
+    """The first part of every worker database name. Override it to use another one.
+
+    The default is ``servex``, which gives ``servex_f0`` and ``servex_f0_analytics``. Two test
+    suites that share one server at the same time need two prefixes (#22).
+    """
+    return WORKER_PREFIX
+
+
+@pytest.fixture(scope="session")
 def servex_postgres_template(
     servex_postgres_server: PostgresServer,
     servex_postgres_prepare: Prepare | None,
+    servex_postgres_template_name: str,
 ) -> str:
     """The name of the template database, built once per run."""
-    template = postgres.create_empty(servex_postgres_server, TEMPLATE_NAME)
+    template = postgres.create_empty(servex_postgres_server, servex_postgres_template_name)
     if servex_postgres_prepare is not None:
         servex_postgres_prepare(template.url)
     return template.name
@@ -277,15 +328,60 @@ def servex_postgres_template(
 def servex_postgres(
     servex_postgres_server: PostgresServer,
     servex_postgres_template: str,
+    servex_postgres_worker_prefix: str,
     worker_id: str,
 ) -> Iterator[PostgresDatabase]:
     """This worker's own database, a copy of the template. Dropped when the worker ends."""
-    name = postgres.worker_database_name(WORKER_PREFIX, worker_id)
+    name = postgres.worker_database_name(servex_postgres_worker_prefix, worker_id)
     database = postgres.clone(servex_postgres_server, servex_postgres_template, name)
     try:
         yield database
     finally:
         postgres.drop(servex_postgres_server, name)
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_factory(
+    servex_postgres_server: PostgresServer,
+    servex_postgres_template: str,
+    servex_postgres_worker_prefix: str,
+    worker_id: str,
+) -> Iterator[MakeDatabase]:
+    """A function that makes one more database for this worker: ``make(name, template=None)``.
+
+    For an app with a second database (tenant, analytics, replica).
+    ``make("analytics")`` creates ``servex_<worker>_analytics``, for example
+    ``servex_f0_analytics``, and returns it as a ``PostgresDatabase``. Every database it
+    made is dropped when the worker ends.
+
+    - ``template=None`` copies the run's template, the one ``servex_postgres_prepare``
+      filled. So the new database starts like ``servex_postgres``.
+    - ``template="other"`` copies the database ``other`` on the same server. You create
+      and fill it, and it must have no open connections.
+    - A second call with the same ``name`` returns the same database and copies nothing.
+      Rows written since the first call stay. With another ``template`` it raises
+      ``ServexError`` (#22).
+    """
+    made: dict[str, _Made] = {}
+
+    def make(name: str, template: str | None = None) -> PostgresDatabase:
+        source = servex_postgres_template if template is None else template
+        if (found := made.get(name)) is not None:
+            if found.template != source:
+                raise ServexError(
+                    f"database {name!r} was made from template {found.template!r}, "
+                    f"and this call asks for {source!r}. Use another name."
+                )
+            return found.database
+        full_name = postgres.named_database_name(servex_postgres_worker_prefix, worker_id, name)
+        made[name] = _Made(source, postgres.clone(servex_postgres_server, source, full_name))
+        return made[name].database
+
+    try:
+        yield make
+    finally:
+        for item in made.values():
+            postgres.drop(servex_postgres_server, item.database.name)
 
 
 @pytest.fixture

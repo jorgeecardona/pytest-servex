@@ -300,3 +300,150 @@ def test_clone_copies_the_template_with_file_copy_on_postgres_17() -> None:
             assert _statements_of(conn, "copy_wal") == [
                 'CREATE DATABASE "copy_wal" TEMPLATE "tpl" STRATEGY = WAL_LOG'
             ]
+
+
+FACTORY_CONFTEST = """
+import psycopg
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_prepare():
+    def prepare(url):
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("CREATE TABLE item (id int)")
+    return prepare
+"""
+
+INNER_FACTORY = """
+import os
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from pytest_servex import ServexError, postgres
+
+
+def _tables(database):
+    with psycopg.connect(database.url) as conn:
+        found = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        return sorted(row[0] for row in found)
+
+
+def test_default_template_is_the_run_template(servex_postgres, servex_postgres_factory):
+    analytics = servex_postgres_factory("analytics")
+    assert analytics.name == servex_postgres.name + "_analytics"
+    assert analytics.name != servex_postgres.name
+    assert _tables(analytics) == ["item"]
+    with psycopg.connect(analytics.url, autocommit=True) as conn:
+        conn.execute("INSERT INTO item VALUES (1)")
+    with psycopg.connect(servex_postgres.url) as conn:
+        assert conn.execute("SELECT count(*) FROM item").fetchone() == (0,)
+
+
+def test_same_name_gives_the_same_database(servex_postgres_factory):
+    again = servex_postgres_factory("analytics")
+    with psycopg.connect(again.url) as conn:
+        assert conn.execute("SELECT count(*) FROM item").fetchone() == (1,)
+    with pytest.raises(ServexError, match="was made from template"):
+        servex_postgres_factory("analytics", template="postgres")
+
+
+def test_another_template(servex_postgres_server, servex_postgres_factory):
+    source = postgres.create_empty(servex_postgres_server, "tenant_source")
+    with psycopg.connect(source.url, autocommit=True) as conn:
+        conn.execute("CREATE TABLE tenant (id int)")
+    tenant = servex_postgres_factory("tenant", template="tenant_source")
+    assert _tables(tenant) == ["tenant"]
+    postgres.drop(servex_postgres_server, "tenant_source")
+
+
+def test_record_names(servex_postgres_server, servex_postgres_factory):
+    names = [
+        servex_postgres_factory("analytics").name,
+        servex_postgres_factory("tenant", template="tenant_source").name,
+    ]
+    Path(os.environ["SERVEX_TEST_LOG"]).write_text(
+        servex_postgres_server.url + "\\n" + "\\n".join(names)
+    )
+"""
+
+
+def test_factory_makes_and_drops_named_databases(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    # The inner run uses the outer server, so the outer test can look after the inner
+    # session ended: the factory's databases must be gone, the server still there (#22).
+    log = pytester.path / "servex.log"
+    monkeypatch.setenv("SERVEX_TEST_LOG", str(log))
+    pytester.makeconftest(FACTORY_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_FACTORY)
+    with running(postgres.POSTGRES) as started:
+        url = postgres.admin_url(started.endpoint(postgres.PORT))
+        monkeypatch.setenv("SERVEX_POSTGRES_URL", url)
+        pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=4)
+        _, *names = log.read_text().splitlines()
+        assert names == ["servex_main_analytics", "servex_main_tenant"]
+        with psycopg.connect(url) as conn:
+            left = conn.execute(
+                "SELECT datname FROM pg_database WHERE datname LIKE 'servex_main%'"
+            ).fetchall()
+    assert left == []
+
+
+NAMES_CONFTEST = """
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_template_name():
+    return "billing_template"
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_worker_prefix():
+    return "billing"
+"""
+
+INNER_NAMES = """
+def test_names(servex_postgres, servex_postgres_template, servex_postgres_factory):
+    assert servex_postgres_template == "billing_template"
+    assert servex_postgres.name == "billing_main"
+    assert servex_postgres_factory("audit").name == "billing_main_audit"
+"""
+
+
+def test_template_name_and_worker_prefix_can_be_overridden(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(NAMES_CONFTEST)
+    pytester.makepyfile(test_inner=INNER_NAMES)
+    pytester.runpytest_subprocess("-p", "no:parallex").assert_outcomes(passed=1)  # (#22)
+
+
+INNER_FACTORY_WORKERS = """
+import os
+from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.parametrize("n", range(4))
+def test_name(servex_postgres_factory, worker_id, n):
+    name = servex_postgres_factory("analytics").name
+    assert name == f"servex_{worker_id}_analytics"
+    with Path(os.environ["SERVEX_TEST_LOG"]).open("a") as f:
+        f.write(name + "\\n")
+"""
+
+
+def test_factory_names_differ_per_parallex_worker(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = pytester.path / "servex.log"
+    monkeypatch.setenv("SERVEX_TEST_LOG", str(log))
+    pytester.makepyfile(test_inner=INNER_FACTORY_WORKERS)
+    result = pytester.runpytest_subprocess("--parallel=fork", "--parallel-workers=2")
+    result.assert_outcomes(passed=4)
+    assert set(log.read_text().split()) <= {"servex_f0_analytics", "servex_f1_analytics"}  # (#22)

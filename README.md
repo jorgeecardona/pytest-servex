@@ -95,6 +95,44 @@ create engines inside the test or use `pool_pre_ping=True`.
 One measurement: 175 ms for a reset against 369 ms for one `TRUNCATE` of the same 66 tables
 (`postgres:17-alpine`, a loaded machine, 2026-11-16).
 
+### A second database
+
+For an app with two databases (tenant, analytics, replica), request `servex_postgres_factory`.
+It returns a function, `make(name, template=None)`:
+
+```python
+def test_report(servex_postgres, servex_postgres_factory):
+    analytics = servex_postgres_factory("analytics")
+    analytics.name  # servex_f0_analytics
+    analytics.url
+```
+
+- The database is `servex_<worker>_<name>`. It is dropped when the worker ends.
+- `template=None` copies the run's template, the one `servex_postgres_prepare` filled. So the
+  database starts like `servex_postgres`.
+- `template="other"` copies the database `other` on the same server. Create and fill it
+  yourself, and close every connection to it first.
+- A second call with the same name returns the same database and copies nothing.
+- `name` takes `a-z`, `0-9` and `_`.
+
+Two suites that share one server at the same time (`SERVEX_POSTGRES_URL`) need their own
+database names. Override `servex_postgres_template_name` (default `servex_template`) and
+`servex_postgres_worker_prefix` (default `servex`) in `conftest.py`:
+
+```python
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_template_name():
+    return "billing_template"
+
+
+@pytest.fixture(scope="session")
+def servex_postgres_worker_prefix():
+    return "billing"  # billing_f0, billing_f0_analytics
+```
+
 ### Host, port, user and password
 
 `servex_postgres` and `servex_postgres_server` have a `url`. For settings that take separate
@@ -453,6 +491,7 @@ implementations.
 - `servex_postgres`: one Postgres database per worker, cloned from a template in milliseconds.
 - `servex_postgres_clean`: a fresh copy of the template before each test (faster than
   TRUNCATE in one measurement of 66 tables).
+- `servex_postgres_factory`: more databases per worker, by name, copied from any template.
 - `servex_valkey`: one Valkey or Redis database number per worker, flushed on start and end.
 - `servex_valkey_clean`: the same database, flushed before each test.
 - `container_fixture`: turns any Docker image into a session-scoped pytest fixture.

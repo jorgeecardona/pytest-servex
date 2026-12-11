@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `servex_postgres_factory` fixture: `make("analytics")` gives this worker one more database,
+  `servex_<worker>_analytics`, copied from the run's template or from the database named in
+  `template=`. It is dropped when the worker ends. The fixtures
+  `servex_postgres_template_name` and `servex_postgres_worker_prefix` change the database
+  names (#22).
 - `host`, `port`, `user` and `password` on `servex_postgres` and `servex_postgres_server`, read
   from the URL, for settings that take separate fields. The README has a Django recipe (#23).
 - Marker `servex` on every test that uses a servex fixture, so `pytest -m "not servex"` runs

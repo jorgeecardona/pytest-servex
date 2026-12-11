@@ -30,6 +30,7 @@ PASSWORD = "servex"  # noqa: S105  # a throwaway container on 127.0.0.1
 ADMIN_DATABASE = "postgres"
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_NAME_PART = re.compile(r"[a-z0-9_]+")
 _PG_IN_TAG = re.compile(r"pg(\d+)")
 _LEADING_NUMBER = re.compile(r"(\d+)")
 
@@ -309,6 +310,20 @@ def worker_database_name(prefix: str, worker_id: str) -> str:
     """
     safe = re.sub(r"[^a-z0-9_]", "_", worker_id.lower())
     return check_identifier(f"{prefix}_{safe}")
+
+
+def named_database_name(prefix: str, worker_id: str, name: str) -> str:
+    """Return the name of one more database of a worker (``servex_f0_analytics``).
+
+    It is the worker's database name, ``_`` and ``name`` (#22).
+
+    Raises:
+        ValueError: ``name`` is empty or has a character outside ``[a-z0-9_]``, or the whole
+            name is longer than 63 characters.
+    """
+    if not _NAME_PART.fullmatch(name):
+        raise ValueError(f"not a safe database name part: {name!r} (use [a-z0-9_]+)")
+    return check_identifier(f"{worker_database_name(prefix, worker_id)}_{name}")
 
 
 def major_from_env(env: Iterable[str]) -> int | None:
