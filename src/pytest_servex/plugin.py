@@ -1,4 +1,4 @@
-"""The pytest plugin: Postgres and Valkey fixtures, one server per run, one database per worker.
+"""The pytest plugin: fixtures for Postgres, MySQL and Valkey, with one database per worker.
 
 Fixture graph::
 
@@ -11,6 +11,11 @@ Fixture graph::
 Under pytest-parallex the first two are built in the controller before the fork, so one
 container and one template serve every worker. ``servex_postgres`` requests
 ``worker_id``, which is how parallex knows to build it in each worker instead.
+
+MySQL and MariaDB have no template::
+
+    servex_mysql_server   (session, once per run: container or SERVEX_MYSQL_URL)
+      -> servex_mysql  (session, once per worker: creates the database, runs servex_mysql_prepare)
 
 Under pytest-xdist each worker runs its own session. The controller sends a ``SharedRun``
 to every worker (``pytest_configure_node``). The first worker that needs the server starts
@@ -35,7 +40,7 @@ from typing import Any, Protocol
 
 import pytest
 
-from pytest_servex import _worker_id, fixtures, postgres, valkey
+from pytest_servex import _worker_id, fixtures, mysql, postgres, valkey
 from pytest_servex._shared import WORKERINPUT_KEY, SharedRun, lock_timeout_from_env, once
 from pytest_servex.errors import DockerUnavailable, ServexError
 from pytest_servex.lifecycle import (
@@ -46,6 +51,7 @@ from pytest_servex.lifecycle import (
     running,
     start_shared,
 )
+from pytest_servex.mysql import MysqlDatabase, MysqlServer
 from pytest_servex.postgres import PostgresDatabase, PostgresServer
 from pytest_servex.spec import Container, SettingValue
 from pytest_servex.valkey import ValkeyDatabase, ValkeyServer
@@ -55,6 +61,11 @@ ENV_IMAGE = "SERVEX_POSTGRES_IMAGE"
 ENV_ARGS = "SERVEX_POSTGRES_ARGS"
 ENV_VALKEY_URL = "SERVEX_VALKEY_URL"
 ENV_VALKEY_IMAGE = "SERVEX_VALKEY_IMAGE"
+ENV_MYSQL_URL = "SERVEX_MYSQL_URL"
+ENV_MYSQL_IMAGE = "SERVEX_MYSQL_IMAGE"
+# MySQL 8.4 needed 8 s to start on a laptop (2026-12-11), and a small CI runner is slower.
+# The default of ``start`` is 60 s.
+MYSQL_START_TIMEOUT = 180.0
 TEMPLATE_NAME = "servex_template"
 WORKER_PREFIX = "servex"
 
@@ -101,6 +112,8 @@ MARKED_FIXTURES = frozenset(
         "servex_postgres_server",
         "servex_valkey_service",
         "servex_valkey_server",
+        "servex_mysql_service",
+        "servex_mysql_server",
     }
 )
 
@@ -688,3 +701,138 @@ def servex_valkey_clean(
     may have written keys. Open connections stay open (#30).
     """
     return valkey.claim(servex_valkey_server, servex_valkey.index)
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_settings() -> Settings:
+    """MySQL or MariaDB server settings to add to the container. Override it to set some.
+
+    A mapping of setting name to value, for example ``{"max_connections": 500}``. Each entry
+    becomes ``--name=value``; ``True`` and ``False`` become ``ON`` and ``OFF``. The default is
+    empty (#29).
+    """
+    return {}
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_service(servex_mysql_settings: Settings) -> Container:
+    """The container the run's MySQL server starts from. Override it to change the server.
+
+    The default is ``mysql.MYSQL`` (``mysql:8.4``) with ``SERVEX_MYSQL_IMAGE`` applied. A
+    MariaDB image (``mariadb:11.4``) gets ``MARIADB_ROOT_PASSWORD``, the variable that image
+    reads. With ``SERVEX_MYSQL_URL`` set no container starts and this value is not used.
+    Override it the way ``servex_postgres_service`` is overridden (#29).
+    """
+    service = mysql.MYSQL
+    if os.environ.get(ENV_MYSQL_URL):
+        return service
+    if image := os.environ.get(ENV_MYSQL_IMAGE):
+        service = mysql.mysql_image(image, image_env(image))
+    return mysql.with_settings(service, servex_mysql_settings)
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_server(
+    servex_mysql_service: Container, pytestconfig: pytest.Config
+) -> Iterator[MysqlServer]:
+    """The run's MySQL or MariaDB server.
+
+    If ``SERVEX_MYSQL_URL`` is set (``mysql://user:password@host:port``), that server is used
+    and nothing is started. The user must be allowed to create and drop databases. Otherwise
+    a container is started from ``servex_mysql_service`` and removed at the end of the run.
+
+    Under pytest-xdist one worker starts the container and the others use it. The
+    controller removes it when the run ends (#29).
+
+    Raises:
+        ServexError: PyMySQL cannot be imported. Raised before a container starts.
+            Under pytest-xdist: the container failed to start in another worker, or the
+            lock was not free within ``SERVEX_LOCK_TIMEOUT``.
+    """
+    mysql.require_pymysql()
+    if url := os.environ.get(ENV_MYSQL_URL):
+        yield MysqlServer(url=url)
+        return
+    if (run := shared_run(pytestconfig)) is not None:
+
+        def start_once() -> str:
+            remove_stale()
+            started = start_shared(
+                servex_mysql_service,
+                run_id=run.run_id,
+                owner_pid=run.owner_pid,
+                timeout=MYSQL_START_TIMEOUT,
+            )
+            return mysql.server_url(started.endpoint(mysql.PORT))
+
+        yield MysqlServer(url=once(run, "mysql-server", start_once))
+        return
+    remove_stale()
+    with running(servex_mysql_service, timeout=MYSQL_START_TIMEOUT) as started:
+        yield MysqlServer(url=mysql.server_url(started.endpoint(mysql.PORT)))
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_prepare() -> Prepare | None:
+    """Override this to fill each worker database: run migrations, insert seed rows.
+
+    Return a function that takes a database URL (``mysql://root:servex@host:port/name``).
+    The default returns None, which leaves the database empty.
+
+    MySQL cannot copy a database the way Postgres copies a template. So the function runs
+    once per worker, on that worker's database, and again before each test that requests
+    ``servex_mysql_clean``. With 4 workers, the migrations run 4 times (#29).
+    """
+    return None
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_worker_prefix() -> str:
+    """The first part of every worker database name. Override it to use another one.
+
+    The default is ``servex``, which gives ``servex_f0``. Two test suites that share one
+    server (``SERVEX_MYSQL_URL``) at the same time need two prefixes (#29).
+    """
+    return WORKER_PREFIX
+
+
+@pytest.fixture(scope="session")
+def servex_mysql(
+    servex_mysql_server: MysqlServer,
+    servex_mysql_prepare: Prepare | None,
+    servex_mysql_worker_prefix: str,
+    worker_id: str,
+) -> Iterator[MysqlDatabase]:
+    """This worker's own database, filled by ``servex_mysql_prepare``. Dropped when the worker ends.
+
+    The database is created empty and ``servex_mysql_prepare`` runs on it, once per worker.
+    A database with that name from a killed run is dropped first (#29).
+    """
+    name = mysql.worker_database_name(servex_mysql_worker_prefix, worker_id)
+    database = mysql.create_empty(servex_mysql_server, name)
+    try:
+        if servex_mysql_prepare is not None:
+            servex_mysql_prepare(database.url)
+        yield database
+    finally:
+        mysql.drop(servex_mysql_server, name)
+
+
+@pytest.fixture
+def servex_mysql_clean(
+    servex_mysql_server: MysqlServer,
+    servex_mysql_prepare: Prepare | None,
+    servex_mysql: MysqlDatabase,
+) -> MysqlDatabase:
+    """This worker's database, dropped, created and filled again before the test.
+
+    Use it instead of ``servex_mysql`` when tests must not see each other's rows. It runs
+    ``servex_mysql_prepare`` before every test, the first one included. That costs one
+    migration run per test: with slow migrations, request ``servex_mysql`` and roll back a
+    transaction in each test instead. Connections that were open on the database fail at
+    their next statement: create engines and pools inside the test (#29).
+    """
+    database = mysql.create_empty(servex_mysql_server, servex_mysql.name)
+    if servex_mysql_prepare is not None:
+        servex_mysql_prepare(database.url)
+    return database

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL and MariaDB: `servex_mysql` gives each worker its own database on one server per run
+  (`mysql:8.4` on tmpfs, durability off). Install `pytest-servex[mysql]`. Also
+  `servex_mysql_clean`, `servex_mysql_prepare`, `servex_mysql_settings`, `servex_mysql_service`,
+  `servex_mysql_server`, `SERVEX_MYSQL_URL` and `SERVEX_MYSQL_IMAGE` (`mariadb:11.4` works).
+  MySQL has no template copy, so the prepare function runs once per worker database (#29).
 - `servex_postgres_template_key` fixture: return a key and the template database is kept as
   `servex_template_<key>`. The next run on the same server (`SERVEX_POSTGRES_URL`) copies it
   and does not run the prepare function. `postgres.hash_files([Path("migrations")])` makes a

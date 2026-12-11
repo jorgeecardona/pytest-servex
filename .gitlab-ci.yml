@@ -121,7 +121,7 @@ test-python:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
-    - uv run --frozen pytest tests/test_dind.py tests/test_plugin.py tests/test_valkey.py tests/test_template_key.py -q -rs
+    - uv run --frozen pytest tests/test_dind.py tests/test_plugin.py tests/test_valkey.py tests/test_template_key.py tests/test_mysql.py -q -rs
 
 # The service's default mode: mutual TLS on 2376. The service writes the client files to
 # /certs/client, a volume the runner shares with the job. It runs on every supported Python.

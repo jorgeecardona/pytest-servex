@@ -6,9 +6,9 @@ Guidance for AI coding agents working in this repo. Humans: read README.md and C
 
 pytest-servex: a pytest plugin that starts the Docker containers your tests need, with one
 database per worker.
-Under pytest-parallex one container serves the whole run. Under pytest-xdist the Postgres and
-Valkey servers and the Postgres template are shared too: one worker builds each under a file lock
-(`_shared.py`), and the controller removes the containers. A `container_fixture` container still
+Under pytest-parallex one container serves the whole run. Under pytest-xdist the Postgres, MySQL
+and Valkey servers and the Postgres template are shared too: one worker builds each under a file
+lock (`_shared.py`), and the controller removes the containers. A `container_fixture` container still
 starts once per xdist worker.
 
 ## Build
@@ -49,6 +49,8 @@ Jorge, 2026-11-16: the Zen of Python is the guide.
   server and certificates made with the `openssl` command.
 - `tests/test_flows.py` model-checks start, stop, crash and cleanup order with musil. Change it
   when the lifecycle order changes.
+- `tests/test_mysql.py` needs PyMySQL (dev group) and pulls `mysql:8.4` (800 MB) and
+  `mariadb:11.4`. PyMySQL is an optional extra (`mysql`): import it inside functions only.
 - Never keep a Docker client in a fixture value or module global. Under pytest-parallex the
   controller forks workers, and a shared client socket breaks. Open and close one per call
   (see `_engine.py`, which uses stdlib `http.client`; do not add the docker SDK).

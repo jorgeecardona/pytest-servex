@@ -12,6 +12,7 @@ from pytest_servex.errors import (
 )
 from pytest_servex.fixtures import container_fixture
 from pytest_servex.lifecycle import logs, refresh, remove_stale, running, start, stop
+from pytest_servex.mysql import MARIADB, MYSQL, MysqlDatabase, MysqlServer
 from pytest_servex.postgres import POSTGRES, PostgresDatabase, PostgresServer
 from pytest_servex.ready import http_ready, log_ready
 from pytest_servex.spec import (
@@ -28,9 +29,11 @@ from pytest_servex.spec import (
 )
 from pytest_servex.valkey import REDIS, VALKEY, ValkeyDatabase, ValkeyServer
 
-__version__ = "0.4.23"  # the single source of truth; pyproject reads it via [tool.hatch.version]
+__version__ = "0.4.24"  # the single source of truth; pyproject reads it via [tool.hatch.version]
 
 __all__ = [
+    "MARIADB",
+    "MYSQL",
     "POSTGRES",
     "REDIS",
     "VALKEY",
@@ -42,6 +45,8 @@ __all__ = [
     "Endpoint",
     "ImageNotFound",
     "Mount",
+    "MysqlDatabase",
+    "MysqlServer",
     "Network",
     "NotFound",
     "NotReady",

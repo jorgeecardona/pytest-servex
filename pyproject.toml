@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Jorge Cardona", email = "jorgeecardona@gmail.com" }]
-keywords = ["pytest", "docker", "postgres", "valkey", "redis", "testing", "fixtures", "parallel"]
+keywords = ["pytest", "docker", "postgres", "mysql", "mariadb", "valkey", "redis", "testing", "fixtures", "parallel"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -27,6 +27,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The MySQL and MariaDB fixtures connect with PyMySQL. MySQL 8 and newer check the password
+# with caching_sha2_password, which PyMySQL does with the cryptography package ([rsa]).
+mysql = ["pymysql[rsa]>=1.1"]
 # docs are an *extra* (not a uv dependency-group) so Read the Docs can install them via pip
 docs = [
     "mkdocs>=1.6",
@@ -75,6 +78,8 @@ dev = [
     "musil>=0.36",
     "prodc>=0.11.4,<0.12",
     "pytest-xdist>=3.8",
+    "pymysql[rsa]>=1.1",
+    "types-pymysql>=1.1",
 ]
 
 [tool.pytest.ini_options]

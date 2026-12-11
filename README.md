@@ -20,13 +20,15 @@
 
 ## Overview
 
-Request `servex_postgres` or `servex_valkey` in a test and get a database of your own.
+Request `servex_postgres`, `servex_mysql` or `servex_valkey` in a test and get a database of
+your own.
 `container_fixture` turns any other image into a session fixture, and `running` starts one in
 plain Python.
 
 With [pytest-parallex](https://pypi.org/project/pytest-parallex/) the container starts once for
 the whole run and each worker gets its own database on it. With pytest-xdist it is the same for
-`servex_postgres` and `servex_valkey`: one worker starts the container and the others use it.
+`servex_postgres`, `servex_mysql` and `servex_valkey`: one worker starts the container and the
+others use it.
 
 It is an alternative to
 [testcontainers](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#why-pytest-servex).
@@ -43,6 +45,12 @@ Requires Python 3.12+, pytest 8+ and a Docker daemon.
 `psycopg` is the Postgres driver and a dependency of pytest-servex. It needs a libpq, and
 `psycopg[binary]` brings one. Without a libpq the other fixtures still work, and a Postgres
 fixture raises a `ServexError` that names `psycopg[binary]`.
+
+The MySQL and MariaDB fixtures need PyMySQL, which is an extra:
+
+```bash
+pip install "pytest-servex[mysql]"
+```
 
 ## Quickstart
 
@@ -268,6 +276,61 @@ instead to get the same database flushed (`FLUSHDB`) before each test.
 The container runs with persistence off and 128 databases. Set `SERVEX_VALKEY_IMAGE=redis:7-alpine`
 to test against Redis instead.
 
+## MySQL and MariaDB
+
+Install the extra (`pip install "pytest-servex[mysql]"`), then request `servex_mysql`. It is this
+worker's own database:
+
+```python
+from contextlib import closing
+
+from pytest_servex import mysql
+
+
+def test_insert(servex_mysql):
+    # servex_mysql.url is mysql://root:servex@127.0.0.1:32773/servex_main
+    with closing(mysql.connect(servex_mysql.url)) as conn, conn.cursor() as cursor:
+        cursor.execute("CREATE TABLE t (x int)")
+        cursor.execute("INSERT INTO t VALUES (1)")
+```
+
+- `mysql.connect(url)` returns a PyMySQL connection with autocommit on. For another driver, use
+  `servex_mysql.host`, `.port`, `.user`, `.password` and `.name`, or
+  `servex_mysql.sqlalchemy_url()` (`mysql+pymysql://...`).
+- The default image is `mysql:8.4`. Set `SERVEX_MYSQL_IMAGE=mariadb:11.4` to test against
+  MariaDB. Both are tested.
+- The container keeps data on tmpfs and runs with `innodb_flush_log_at_trx_commit=0`,
+  `sync_binlog=0`, `innodb_doublewrite=0` and no binary log.
+- `SERVEX_MYSQL_URL=mysql://user:password@host:port` uses that server and starts nothing.
+- To set server settings, override `servex_mysql_settings`. `{"max_connections": 500}` becomes
+  `--max_connections=500`.
+
+To run migrations, override `servex_mysql_prepare` in `conftest.py`:
+
+```python
+import subprocess
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def servex_mysql_prepare():
+    def prepare(url: str) -> None:
+        subprocess.run(["alembic", "upgrade", "head"], env={"DATABASE_URL": url}, check=True)
+
+    return prepare
+```
+
+MySQL cannot copy a database the way Postgres copies a template. This has a cost:
+
+- The prepare function runs once per worker, on that worker's database. With 4 workers the
+  migrations run 4 times.
+- `servex_mysql_clean` drops the database, creates it and runs the prepare function again
+  before each test. Use it only when the prepare function is fast. With slow migrations,
+  request `servex_mysql` and roll back a transaction in each test.
+- The container needs longer to start than Postgres. One measurement: 8 s for `mysql:8.4` and
+  4 s for `mariadb:11.4` (one laptop, 2026-12-11).
+
 ## Any image
 
 `container_fixture` turns a `Container` into a session fixture. The variable name is the fixture
@@ -317,10 +380,10 @@ the tmpfs with `replace(POSTGRES, mounts=())`.
 
 ## Change the server
 
-To set server settings, override `servex_postgres_settings` or `servex_valkey_settings` in
-`conftest.py`. Each returns a dict. Postgres writes `-c name=value`, Valkey writes
-`--name value`, and `True` and `False` become `on` and `off` (Postgres) or `yes` and `no`
-(Valkey):
+To set server settings, override `servex_postgres_settings`, `servex_mysql_settings` or
+`servex_valkey_settings` in `conftest.py`. Each returns a dict. Postgres writes
+`-c name=value`, MySQL writes `--name=value` and Valkey writes `--name value`. `True` and
+`False` become `on` and `off` (Postgres), `ON` and `OFF` (MySQL) or `yes` and `no` (Valkey):
 
 ```python
 import pytest
@@ -346,12 +409,13 @@ def servex_postgres_service(servex_postgres_service):
     return replace(servex_postgres_service, command=command)
 ```
 
-- `servex_postgres_service` and `servex_valkey_service` return the `Container` the server starts
-  from. The default already has the settings fixture, `SERVEX_POSTGRES_IMAGE`,
-  `SERVEX_POSTGRES_ARGS` and `SERVEX_VALKEY_IMAGE` applied.
+- `servex_postgres_service`, `servex_mysql_service` and `servex_valkey_service` return the
+  `Container` the server starts from. The default already has the settings fixture,
+  `SERVEX_POSTGRES_IMAGE`, `SERVEX_POSTGRES_ARGS`, `SERVEX_MYSQL_IMAGE` and
+  `SERVEX_VALKEY_IMAGE` applied.
 - Change `env`, `command`, `image`, `mounts` or any other field with `replace`.
-- With `SERVEX_POSTGRES_URL` or `SERVEX_VALKEY_URL` set, no container starts and the fixture is
-  not used.
+- With `SERVEX_POSTGRES_URL`, `SERVEX_MYSQL_URL` or `SERVEX_VALKEY_URL` set, no container
+  starts and the fixture is not used.
 - For a flag in CI with no code change, use `SERVEX_POSTGRES_ARGS` instead.
 
 ## How Postgres works
@@ -429,6 +493,10 @@ Errors subclass the built-in they resemble, and all subclass `ServexError`:
   `SERVEX_POSTGRES_ARGS="-c max_locks_per_transaction=256"`. Postgres uses the last value of a
   setting, so a flag here also replaces a default such as `fsync=off`. Ignored when
   `SERVEX_POSTGRES_URL` is set.
+- `SERVEX_MYSQL_URL`: use this MySQL or MariaDB server and start nothing
+  (`mysql://user:password@host:port`). The user must be allowed to create and drop databases.
+- `SERVEX_MYSQL_IMAGE`: the image to start. Default `mysql:8.4`. A MariaDB image
+  (`mariadb:11.4`) gets `MARIADB_ROOT_PASSWORD`, the variable that image reads.
 - `SERVEX_VALKEY_URL`: use this Valkey or Redis server and start nothing
   (`redis://[:password@]host:port`). An external server has 16 databases by default, so at most
   16 workers.
@@ -632,6 +700,7 @@ implementations.
 - `servex_postgres_template_key`: keep the migrated template on a long-lived server, and run
   the migrations only when their files change.
 - `servex_postgres_factory`: more databases per worker, by name, copied from any template.
+- `servex_mysql`: one MySQL or MariaDB database per worker, on one server on tmpfs.
 - `servex_valkey`: one Valkey or Redis database number per worker, flushed on start and end.
 - `servex_valkey_clean`: the same database, flushed before each test.
 - `container_fixture`: turns any Docker image into a session-scoped pytest fixture.
@@ -639,15 +708,16 @@ implementations.
 - `http_ready` and `log_ready`: wait for a service before tests start.
 - Automatic cleanup of containers from killed runs, no Ryuk sidecar.
 - SIGTERM (a cancelled CI job) runs fixture teardown, so the containers are removed.
-- Works with pytest-parallex and pytest-xdist: one Postgres or Valkey container and one template
-  for the run.
+- Works with pytest-parallex and pytest-xdist: one Postgres, MySQL or Valkey container and one
+  Postgres template for the run.
 - No Docker SDK: talks to the Docker API with the standard library only.
 
 ## Limits
 
 - Podman's Docker-compatible socket is meant to work but is not tested yet.
 - pytest-xdist: a `container_fixture` container still starts once per worker. Only the
-  Postgres and Valkey servers and the Postgres template are shared.
+  Postgres, MySQL and Valkey servers and the Postgres template are shared.
+- MySQL and MariaDB have no template: the prepare function runs once per worker database.
 - pytest-xdist workers on another machine (`--tx ssh=...`) each start their own containers.
 - A `tcp://` `DOCKER_HOST` is plain HTTP unless `DOCKER_TLS_VERIFY` or `DOCKER_TLS` is set. See
   [TLS](https://gitlab.com/cardona-oss/pytest-servex/-/blob/main/README.md#tls). Without them, use a unix socket or a trusted network.
