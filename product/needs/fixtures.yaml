@@ -6,7 +6,6 @@ needs:
     text: >
       When the developer requests servex_postgres in a test, they can get a worker-isolated
       Postgres database without writing any setup code.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-21, locator: "README.md#quickstart"}
     proofs:
@@ -16,7 +15,6 @@ needs:
     text: >
       When the developer requests servex_postgres_clean, they can get a fresh copy of the
       template database before each test so no rows from prior tests are visible.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-21, locator: "README.md#a-clean-database-for-every-test"}
     proofs:
@@ -27,7 +25,6 @@ needs:
     text: >
       When the developer requests servex_valkey, they can get a worker-isolated Valkey or
       Redis database number, flushed before the worker starts.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-21, locator: "README.md#valkey-and-redis"}
     proofs:
@@ -38,7 +35,6 @@ needs:
     text: >
       When the developer uses container_fixture, they can turn any Docker image into a
       session-scoped pytest fixture with a single call.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-21, locator: "README.md#any-image"}
     proofs:
