@@ -1,0 +1,10 @@
+#!/bin/sh
+# Lint the text of the given files, or of every tracked file, with grice.
+# Findings already in grice-baseline.txt pass, so only new or edited text fails.
+set -e
+cd "$(CDPATH= cd "$(dirname "$0")/.." && pwd)"
+
+if [ "$#" -gt 0 ]; then
+    exec uv run grice check --baseline grice-baseline.txt "$@"
+fi
+git ls-files -z '*.md' '*.py' '*.pyi' | xargs -0 uv run grice check --baseline grice-baseline.txt

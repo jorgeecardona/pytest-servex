@@ -80,6 +80,7 @@ dev = [
     "pytest-xdist>=3.8",
     "pymysql[rsa]>=1.1",
     "types-pymysql>=1.1",
+    "grice>=0.1.9",
 ]
 
 [tool.pytest.ini_options]

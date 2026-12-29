@@ -367,6 +367,18 @@ wheels = [
 ]
 
 [[package]]
+name = "grice"
+version = "0.1.9"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2d/d2/043490b47d7e7c21044eabf83b6aee9994d6e2a52f2882c0feaadc6f8231/grice-0.1.9.tar.gz", hash = "sha256:4d85387b493210781d5ab778884f93be4e311a0120e4411c363454ef14397c11", size = 1545319, upload-time = "2026-12-29T22:34:42.08Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/66/a5/a5700b4fd40aaa4532f8072b71db47fdbbbad7065d3ec65772afd86f5766/grice-0.1.9-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:f29632b612b79df51c8a77757ff1b634b04254052e731f7d7ebadd8a4ad619de", size = 3951727, upload-time = "2026-12-29T22:34:35.325Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/b7/b6e6225301361a0fa8947d5f72846d3c75d9e2e1e8430dbbc4c13e146d1b/grice-0.1.9-py3-none-macosx_11_0_arm64.whl", hash = "sha256:1ac1d7ad3e8a564e5d5aab1cb0bc370373b1d21255090f0e5b015b43fc05b2e4", size = 3908686, upload-time = "2026-12-29T22:34:36.829Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/e5/2050f55dd55adbab68b75093e34def3231a9e3f7e87b975079ad8bb205ca/grice-0.1.9-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:473fcd87e1f54e8df26350e1f5889dc4f08765df56e7dd9c3049e00c3ae4c747", size = 4093757, upload-time = "2026-12-29T22:34:38.707Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/3b/d6a15060fab118814b8210e7d2701b99ca5ed07d782916970cfd8a2f107e/grice-0.1.9-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0a1abd08f4be986fa2f7bf0989345a59e1d5d4fcb8e9fd327adce1202ea8e7d4", size = 4262297, upload-time = "2026-12-29T22:34:40.658Z" },
+]
+
+[[package]]
 name = "griffelib"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -926,6 +938,7 @@ mysql = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "grice" },
     { name = "musil" },
     { name = "prodc" },
     { name = "psycopg", extra = ["binary"] },
@@ -951,6 +964,7 @@ provides-extras = ["docs", "mysql"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "grice", specifier = ">=0.1.9" },
     { name = "musil", specifier = ">=0.36" },
     { name = "prodc", specifier = ">=0.11.4,<0.12" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },

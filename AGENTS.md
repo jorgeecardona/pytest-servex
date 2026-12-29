@@ -20,9 +20,12 @@ starts once per xdist worker.
 ## Test
 
 - `make test` runs the suite.
-- `make check` runs lint + format-check + typecheck + test. CI runs the same tasks and more via
+- `make check` runs lint + format-check + typecheck + prose + test. CI runs the same tasks and more via
   `moon run :ci`.
 - Everything in `make check` must pass before you commit.
+- `make prose` checks docs, comments and docstrings with `grice`. Rewrite a flagged sentence and
+  keep every fact. Do not swap a word or a dash only to pass, and do not add findings to
+  `grice-baseline.txt`.
 
 ## Style
 

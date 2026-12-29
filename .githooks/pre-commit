@@ -3,12 +3,13 @@
 # Activated via `make install-hooks` (sets core.hooksPath=.githooks).
 # Bypass with `git commit --no-verify`.
 #
-# Two jobs only (the test suite is deferred to pre-push to keep commits quick):
+# Three jobs only (the test suite is deferred to pre-push to keep commits quick):
 #   1. Auto-bump the patch version when the shipped Python source (src/**/*.py)
 #      changes, so __version__ in src/pytest_servex/__init__.py -- the single source
 #      of truth (pyproject reads it via [tool.hatch.version]) -- advances with every
 #      code change. Doc/notes (incl. src/*.md)/test/example/config-only commits do not bump.
 #   2. Lint the staged Python with ruff (the same linter CI runs).
+#   3. Check the text of the staged files with grice (as CI does).
 
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -41,3 +42,8 @@ if [[ ${#py[@]} -gt 0 ]]; then
     uv run ruff check "${py[@]}"
 fi
 
+# 3. new or edited text in staged files
+mapfile -t text < <(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(md|py|pyi)$' || true)
+if [[ ${#text[@]} -gt 0 ]]; then
+    ./scripts/check-prose "${text[@]}"
+fi

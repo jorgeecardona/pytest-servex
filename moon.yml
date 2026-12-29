@@ -4,7 +4,7 @@
 # Single project at the repo root. Every task runs as a system command via `uv run`
 # (see .moon/toolchain.yml for why moon's Python toolchain is not used). CI runs one
 # `moon run :ci` (lint, format-check, typecheck, test, test-floor, build, docs,
-# version-guard, version-ahead) -- or `:release` on main; moon owns all task ordering
+# prose, version-guard, version-ahead) -- or `:release` on main; moon owns all task ordering
 # instead of hand-wired GitLab stages/needs.
 id: 'pytest_servex'
 layer: 'library'
@@ -45,6 +45,12 @@ tasks:
     inputs: ['docs/**/*', 'mkdocs.yml', 'README.md', 'CHANGELOG.md', 'src/**/*.py']
     outputs: ['site']
 
+  # Text in docs, comments and docstrings. Old findings are in grice-baseline.txt.
+  prose:
+    command: 'sh scripts/check-prose'
+    options:
+      cache: false
+
   # CI-side enforcement of "a src/ change carries a version bump" (the non-bypassable
   # counterpart to the pre-commit auto-bump). Reads the diff base from CI env, so it is
   # git-state dependent, not file-input dependent -> not cacheable.
@@ -75,6 +81,7 @@ tasks:
       - '~:test-floor'
       - '~:build'
       - '~:docs'
+      - '~:prose'
       - '~:version-guard'
       - '~:version-ahead'
 

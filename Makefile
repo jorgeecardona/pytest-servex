@@ -5,7 +5,7 @@
 # (format = write, bump, setup, install-hooks, clean) run a command directly here.
 # One-time setup after cloning:  make setup
 .DEFAULT_GOAL := help
-.PHONY: help setup install-hooks format lint format-check typecheck test check version-ahead bump docs build clean
+.PHONY: help setup install-hooks format lint format-check typecheck prose test check version-ahead bump docs build clean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -33,10 +33,13 @@ format-check: ## fail if anything in the CI scope is not ruff-formatted -- the C
 typecheck: ## type-check (pyright) -- the CI :typecheck task
 	moon run :typecheck
 
+prose: ## check docs and comments (grice) -- the CI :prose task
+	moon run :prose
+
 test: ## run the test suite -- the CI :test task
 	moon run :test
 
-check: lint format-check typecheck test ## the full CI test stage: lint + format + typecheck + test
+check: lint format-check typecheck prose test ## the full CI test stage: lint + format + typecheck + prose + test
 
 version-ahead: ## fail unless the version is greater than origin/main (when src/ changed) -- the CI :version-ahead task
 	moon run :version-ahead
